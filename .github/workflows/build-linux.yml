@@ -60,3 +60,24 @@ jobs:
       - name: Verify installation
         run: |
           ikos-analyzer --help | head -5
+
+
+
+      - name: Install Packaging Dependencies
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          sudo apt-get install -y dpkg-dev
+
+      - name: Build Debian Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          export VERSION="${GITHUB_REF_NAME}"
+          bash packaging/deb/build.sh "$VERSION"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: packaging/*.deb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

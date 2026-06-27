@@ -374,3 +374,13 @@ NIKOS is released under the **NASA Open Source Agreement (NOSA) version 1.3**, i
 ## Acknowledgements
 
 NIKOS is built on the foundation of [IKOS](https://github.com/NASA-SW-VnV/ikos), originally developed by the **NASA Ames Research Center** Software Verification & Validation team. We are grateful for their pioneering work in applying Abstract Interpretation to real-world software safety.
+
+
+---
+
+## Nitpick Ecosystem
+
+This repository is part of the [Nitpick](https://github.com/alternative-intelligence-cp/nitpick) ecosystem. 
+- 🌍 **[Nitpick-Lang Hub](https://github.com/alternative-intelligence-cp/nitpick-lang)** — The central hub connecting all Nitpick projects.
+- 📖 **[Official Web Documentation](https://ai-liberation-platform.org/nitpick/docs/)** — Guides, references, and language specifications.
+- 🛠️ **[Nitpick Compiler](https://github.com/alternative-intelligence-cp/nitpick)** — The core language and toolchain.
