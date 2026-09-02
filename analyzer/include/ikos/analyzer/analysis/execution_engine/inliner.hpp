@@ -337,11 +337,15 @@ private:
 
       if (engine.inv().is_normal_flow_bottom()) {
         // Collect the exception states
+        engine.forget_local_variables(callee->local_variable_begin(),
+                                      callee->local_variable_end());
         post.join_with(std::move(engine.inv()));
         continue;
       }
 
       engine.match_up(call, return_stmt);
+      engine.forget_local_variables(callee->local_variable_begin(),
+                                    callee->local_variable_end());
       post.join_with(std::move(engine.inv()));
     }
 

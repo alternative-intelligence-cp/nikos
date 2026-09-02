@@ -171,8 +171,21 @@ public:
   /// uninitialized
   virtual void mem_uninitialize_reachable(VariableRef p) = 0;
 
+  /// \brief Mark the memory pointed by `p` as tainted
   virtual void taint_set_memory_tainted(VariableRef p) = 0;
+
+  /// \brief Mark the memory pointed by `p` as possibly tainted
+  virtual void taint_set_memory_possibly_tainted(VariableRef p) = 0;
+
+  /// \brief Mark the memory pointed by `p` as overwritten from its beginning
+  /// with untainted data: it is no longer definitely tainted
+  virtual void taint_set_memory_overwritten(VariableRef p) = 0;
+
+  /// \brief Return true if the memory pointed by `p` is tainted
   virtual bool taint_is_memory_tainted(VariableRef p) const = 0;
+
+  /// \brief Return true if the memory pointed by `p` is possibly tainted
+  virtual bool taint_is_memory_possibly_tainted(VariableRef p) const = 0;
 
   /// \brief Assign `x = tainted` with a source label (delegated to scalar)
   virtual void taint_assign_labeled(VariableRef x, std::string label) override {
@@ -183,7 +196,8 @@ public:
   }
 
   /// \brief Return the provenance labels for `x`
-  virtual std::set< std::string > taint_get_labels(VariableRef x) const override {
+  virtual std::set< std::string > taint_get_labels(
+      VariableRef x) const override {
     return this->taint_to_taint(x).labels();
   }
 

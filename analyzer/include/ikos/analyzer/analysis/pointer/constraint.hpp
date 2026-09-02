@@ -850,7 +850,8 @@ private:
 
     void process_pthread_create(ar::CallBase* s) {
       // pthread_create(thread, attr, start_routine, arg)
-      if (s->num_arguments() < 4) return;
+      if (s->num_arguments() < 4)
+        return;
       ar::Value* start_routine = s->argument(2);
       ar::Value* arg = s->argument(3);
 
@@ -859,21 +860,28 @@ private:
       if (auto ptr = dyn_cast< ar::InternalVariable >(start_routine)) {
         Variable* ptr_var = _ctx.var_factory->get_internal(ptr);
         if (this->_function_pointer) {
-          PointsToSet points_to = this->_function_pointer->get(ptr_var).points_to();
+          PointsToSet points_to =
+              this->_function_pointer->get(ptr_var).points_to();
           if (!points_to.is_top() && !points_to.is_bottom()) {
-            std::copy(points_to.begin(), points_to.end(), std::back_inserter(callees));
+            std::copy(points_to.begin(),
+                      points_to.end(),
+                      std::back_inserter(callees));
           }
         }
-      } else if (auto cst = dyn_cast< ar::FunctionPointerConstant >(start_routine)) {
+      } else if (auto cst =
+                     dyn_cast< ar::FunctionPointerConstant >(start_routine)) {
         callees.push_back(_ctx.mem_factory->get_function(cst->function()));
       }
 
       for (MemoryLocation* mem : callees) {
-        if (!isa< FunctionMemoryLocation >(mem)) continue;
+        if (!isa< FunctionMemoryLocation >(mem))
+          continue;
         ar::Function* fun = cast< FunctionMemoryLocation >(mem)->function();
 
-        if (fun->is_declaration()) continue;
-        if (fun->num_parameters() != 1) continue;
+        if (fun->is_declaration())
+          continue;
+        if (fun->num_parameters() != 1)
+          continue;
 
         // Assign the passed arg to the callee's parameter
         this->assign(this->_lit_factory.get(*fun->param_begin()),

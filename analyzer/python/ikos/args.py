@@ -197,7 +197,6 @@ default_analyses = (
     'fca',
     'dca',
     'dfa',
-    'uaf',
     'dbg',
 )
 

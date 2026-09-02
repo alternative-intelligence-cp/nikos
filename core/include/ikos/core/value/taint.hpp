@@ -1,8 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <set>
-#include <string>
 #include <sstream>
+#include <string>
 
 #include <ikos/core/domain/abstract_domain.hpp>
 #include <ikos/core/support/assert.hpp>
@@ -12,21 +13,29 @@ namespace core {
 
 /// \brief Taint abstract value with optional provenance labels
 ///
-/// Lattice: Bottom < Untainted < Tainted({labels}) < Top
+/// The lattice is a diamond:
+///
+///             Top (possibly tainted)
+///            /   \
+///    Untainted   Tainted({labels})
+///            \   /
+///            Bottom
+///
+/// Untainted means that the value does not depend on a taint source, Tainted
+/// means that it definitely does. Top is the result of joining an untainted
+/// and a tainted value, or the taint of an unknown value. Tainted values with
+/// more labels are higher: Tainted({a}) < Tainted({a, b}).
 ///
 /// A Tainted value carries a set of source labels (function names) from
 /// which the taint originated. The label set is unioned on join operations,
 /// enabling multi-source provenance tracking.
-///
-/// Backward compatibility: Taint::tainted() (no args) creates a tainted value
-/// with an empty label set; Taint::tainted(label) creates labeled taint.
 class Taint final : public core::AbstractDomain< Taint > {
 private:
   enum Kind : unsigned {
-    BottomKind    = 0,
+    BottomKind = 0,
     UntaintedKind = 1,
-    TaintedKind   = 2,
-    TopKind       = 3
+    TaintedKind = 2,
+    TopKind = 3
   };
 
 private:
@@ -42,8 +51,8 @@ private:
       : _kind(kind), _labels(std::move(labels)) {}
 
 public:
-  static Taint top()       { return Taint(TopKind); }
-  static Taint bottom()    { return Taint(BottomKind); }
+  static Taint top() { return Taint(TopKind); }
+  static Taint bottom() { return Taint(BottomKind); }
   static Taint untainted() { return Taint(UntaintedKind); }
 
   /// \brief Return a tainted value without a source label (backward compat)
@@ -61,24 +70,33 @@ public:
     return Taint(TaintedKind, std::move(labels));
   }
 
-  Taint(const Taint&)     = default;
+  Taint(const Taint&) = default;
   Taint(Taint&&) noexcept = default;
-  Taint& operator=(const Taint&)     = default;
+  Taint& operator=(const Taint&) = default;
   Taint& operator=(Taint&&) noexcept = default;
   ~Taint() override = default;
 
   void normalize() override {}
 
-  bool is_bottom()    const override { return this->_kind == BottomKind; }
-  bool is_top()       const override { return this->_kind == TopKind; }
-  bool is_untainted() const          { return this->_kind == UntaintedKind; }
-  bool is_tainted()   const          { return this->_kind == TaintedKind; }
+  bool is_bottom() const override { return this->_kind == BottomKind; }
+  bool is_top() const override { return this->_kind == TopKind; }
+  bool is_untainted() const { return this->_kind == UntaintedKind; }
+  bool is_tainted() const { return this->_kind == TaintedKind; }
 
-  void set_to_bottom() override { this->_kind = BottomKind; this->_labels.clear(); }
-  void set_to_top()    override { this->_kind = TopKind;    this->_labels.clear(); }
+  void set_to_bottom() override {
+    this->_kind = BottomKind;
+    this->_labels.clear();
+  }
+  void set_to_top() override {
+    this->_kind = TopKind;
+    this->_labels.clear();
+  }
 
-  void set_to_untainted() { this->_kind = UntaintedKind; this->_labels.clear(); }
-  void set_to_tainted()   { this->_kind = TaintedKind; }
+  void set_to_untainted() {
+    this->_kind = UntaintedKind;
+    this->_labels.clear();
+  }
+  void set_to_tainted() { this->_kind = TaintedKind; }
 
   /// \brief Return the provenance labels (non-empty only when is_tainted())
   const std::set< std::string >& labels() const { return this->_labels; }
@@ -92,11 +110,37 @@ public:
 
   bool leq(const Taint& other) const override {
     switch (this->_kind) {
-      case BottomKind:    return true;
-      case TopKind:       return other._kind == TopKind;
-      case UntaintedKind: return other._kind == UntaintedKind || other._kind == TopKind;
-      case TaintedKind:   return other._kind == TaintedKind   || other._kind == TopKind;
-      default:            ikos_unreachable("unreachable");
+      case BottomKind:
+        return true;
+      case TopKind:
+        return other._kind == TopKind;
+      case UntaintedKind:
+        return other._kind == UntaintedKind || other._kind == TopKind;
+      case TaintedKind:
+        return other._kind == TopKind || (other._kind == TaintedKind &&
+                                          std::includes(other._labels.begin(),
+                                                        other._labels.end(),
+                                                        this->_labels.begin(),
+                                                        this->_labels.end()));
+      default:
+        ikos_unreachable("unreachable");
+    }
+  }
+
+  /// \brief Combine with the taint of another operand of an operation
+  ///
+  /// The result of an operation is tainted if any operand is tainted,
+  /// possibly tainted if any operand is possibly tainted, and untainted
+  /// otherwise. This differs from the join, for which the combination of an
+  /// untainted and a tainted operand is only possibly tainted.
+  void propagate(const Taint& other) {
+    if (this->is_bottom() || other.is_bottom()) {
+      this->set_to_bottom();
+    } else if (this->is_tainted() || other.is_tainted()) {
+      this->_kind = TaintedKind;
+      this->_labels.insert(other._labels.begin(), other._labels.end());
+    } else if (this->is_top() || other.is_top()) {
+      this->set_to_top();
     }
   }
 
@@ -105,9 +149,8 @@ public:
   }
 
   void join_with(const Taint& other) override {
-    this->_kind = static_cast< Kind >(
-        static_cast< unsigned >(this->_kind) |
-        static_cast< unsigned >(other._kind));
+    this->_kind = static_cast< Kind >(static_cast< unsigned >(this->_kind) |
+                                      static_cast< unsigned >(other._kind));
     if (this->_kind == TaintedKind) {
       // Union label sets
       for (const auto& lbl : other._labels) {
@@ -121,9 +164,8 @@ public:
   void widen_with(const Taint& other) override { this->join_with(other); }
 
   void meet_with(const Taint& other) override {
-    this->_kind = static_cast< Kind >(
-        static_cast< unsigned >(this->_kind) &
-        static_cast< unsigned >(other._kind));
+    this->_kind = static_cast< Kind >(static_cast< unsigned >(this->_kind) &
+                                      static_cast< unsigned >(other._kind));
     if (this->_kind == TaintedKind) {
       // Intersect label sets
       std::set< std::string > intersected;
@@ -142,8 +184,12 @@ public:
 
   void dump(std::ostream& o) const override {
     switch (this->_kind) {
-      case BottomKind:    o << "bottom"; break;
-      case UntaintedKind: o << "U"; break;
+      case BottomKind:
+        o << "bottom";
+        break;
+      case UntaintedKind:
+        o << "U";
+        break;
       case TaintedKind: {
         if (this->_labels.empty()) {
           o << "T";
@@ -151,7 +197,8 @@ public:
           o << "T{";
           bool first = true;
           for (const auto& lbl : this->_labels) {
-            if (!first) o << ",";
+            if (!first)
+              o << ",";
             o << lbl;
             first = false;
           }
@@ -159,8 +206,11 @@ public:
         }
         break;
       }
-      case TopKind: o << "Top"; break;
-      default: ikos_unreachable("unreachable");
+      case TopKind:
+        o << "Top";
+        break;
+      default:
+        ikos_unreachable("unreachable");
     }
   }
 

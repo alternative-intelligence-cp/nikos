@@ -104,6 +104,9 @@ def print_timing_results(db, full=True, sort=True):
     ''' Print the timing results from the database '''
     results = db.load_timing_results(full, sort)
 
+    if not results:
+        return
+
     printf(bold('# Time stats:') + '\n')
     name_width = max(len(name) for name, _ in results)
     for name, elapsed in results:
@@ -892,33 +895,17 @@ class JSONFormatter(Formatter):
 class SARIFFormatter(Formatter):
     ''' SARIF output formatter '''
 
-    checks = [
-        ('buffer_overflow_analysis', 'checks for buffer overflows and out-of-bound array accesses.'),
-        ('division_by_zero_analysis', 'checks for integer divisions by zero.'),
-        ('null_pointer_analysis', 'checks for null pointer dereferences.'),
-        ('assertion_prover', 'prove user-defined properties, using __ikos_assert(condition).'),
-        ('unaligned_pointer_analysis', 'checks for unaligned pointer dereferences.'),
-        ('uninitialized_variable_analysis', 'checks for read of uninitialized variables.'),
-        ('signed_integer_overflow_analysis', 'checks for signed integer overflows.'),
-        ('unsigned_integer_overflow_analysis', 'checks for unsigned integer overflows.'),
-        ('shift_count_analysis', 'checks for invalid shifts, where the amount shifted is greater or equal to the bit-width of the left operand, or less than zero.'),
-        ('pointer_overflow_analysis', 'checks for pointer arithmetic overflows.'),
-        ('pointer_comparison_analysis', 'checks for pointer comparisons between pointers referring to different objects.'),
-        ('soundness_analysis', 'checks for instructions that could make the analysis unsound, i.e miss bugs.'),
-        ('function_call_analysis', 'checks for function calls through function pointers of the wrong type.'),
-        ('dead_code_analysis', 'checks for unreachable statements.'),
-        ('double_free_analysis', 'checks for double free, invalid free, use after free and use after return.'),
-        ('debugger', 'prints debug information, using __ikos_print_values("desc", x) and __ikos_print_invariant().'),
-        ('memory_watcher', 'prints memory writes at a given memory location, using __ikos_watch_mem(ptr, size)')
-    ]
-
+    # One rule per check kind, so that the ruleId of the results refers to a
+    # declared rule (the begin-* and end-* entries are enumeration markers)
     rules = [
         {
-            'id': name,
-            'shortDescription': {'text': text},
-            'helpUri': 'https://github.com/NASA-SW-VnV/ikos/blob/master/analyzer/README.md#checks'
+            'id': short_name,
+            'shortDescription': {'text': long_name},
+            'helpUri': 'https://github.com/alternative-intelligence-cp/nikos/blob/main/doc/USAGE.md'
         }
-        for (name, text) in checks
+        for (short_name, long_name) in zip(CheckKind.SHORT_NAME_LIST,
+                                           CheckKind.LONG_NAME_LIST)
+        if not short_name.startswith(('begin-', 'end-'))
     ]
 
     tool = {
@@ -1181,7 +1168,10 @@ formats = {
 
 def generate_message(report, verbosity):
     ''' Generate a message for the given statement report and verbosity '''
-    return GENERATE_MESSAGE_MAP[report.kind](report, verbosity)
+    generator = GENERATE_MESSAGE_MAP.get(report.kind)
+    if generator is None:
+        return CheckKind.long_name(report.kind)
+    return generator(report, verbosity)
 
 
 def is_variable_name(s):
@@ -1969,12 +1959,92 @@ def generate_function_call_message(report, verbosity):
 
 
 def generate_use_after_move_message(report, verbosity):
-    msg = ['use after move']
+    if report.status == Result.OK:
+        return 'safe memory access'
+
+    msg = ['use after move' if report.status == Result.ERROR
+           else 'possible use after move']
     if verbosity >= 1:
         operands = report.load_operands()
         if operands:
             _, operand = operands[0]
             msg.append("of '%s'" % operand.repr)
+    return ' '.join(msg)
+
+
+def generate_use_after_lifetime_message(report, verbosity, kind):
+    ''' Generate a message for a use-after-free or use-after-return '''
+    if report.status == Result.OK:
+        return 'safe memory access'
+
+    if report.status == Result.ERROR:
+        msg = [kind]
+    else:
+        msg = ['possible ' + kind]
+
+    if verbosity >= 1:
+        operands = report.load_operands()
+        if operands:
+            _, operand = operands[0]
+            msg.append("through pointer '%s'" % operand.repr)
+
+    return ' '.join(msg)
+
+
+def generate_data_race_message(report, verbosity):
+    if report.status == Result.OK:
+        return 'safe memory access'
+
+    if report.status == Result.ERROR:
+        msg = ['data race: unprotected access to shared memory']
+    else:
+        msg = ['possible data race: access to shared memory without holding '
+               'a mutex']
+
+    if verbosity >= 1:
+        operands = report.load_operands()
+        if operands:
+            _, operand = operands[0]
+            msg.append("through pointer '%s'" % operand.repr)
+
+    return ' '.join(msg)
+
+
+def generate_deadlock_message(report, verbosity):
+    if report.status == Result.OK:
+        return 'safe mutex acquisition'
+
+    if report.status == Result.ERROR:
+        msg = ['deadlock: mutex is already held']
+    else:
+        msg = ['possible deadlock: mutex might be already held']
+
+    if verbosity >= 1:
+        operands = report.load_operands()
+        if operands:
+            _, operand = operands[0]
+            msg.append("(mutex '%s')" % operand.repr)
+
+    return ' '.join(msg)
+
+
+def generate_taint_message(report, verbosity, kind):
+    ''' Generate a message for a tainted value reaching a sensitive sink '''
+    if report.status == Result.OK:
+        return 'safe call'
+
+    if report.status == Result.ERROR:
+        msg = ['%s: tainted value flows into a sensitive sink' % kind]
+    else:
+        msg = ['possible %s: possibly tainted value flows into a sensitive '
+               'sink' % kind]
+
+    if verbosity >= 1:
+        info = report.load_info()
+        sources = info.get('taint_sources') if info else None
+        if sources:
+            msg.append('(tainted by: %s)' % ', '.join(sorted(sources)))
+
     return ' '.join(msg)
 
 
@@ -2085,7 +2155,27 @@ GENERATE_MESSAGE_MAP = {
         generate_unknown_function_call_message,
     CheckKind.FUNCTION_CALL: generate_function_call_message,
     CheckKind.FREE: generate_double_free_message,
+    CheckKind.USE_AFTER_FREE: functools.partial(
+        generate_use_after_lifetime_message,
+        kind='use after free'),
+    CheckKind.USE_AFTER_RETURN: functools.partial(
+        generate_use_after_lifetime_message,
+        kind='use after return'),
     CheckKind.USE_AFTER_MOVE: generate_use_after_move_message,
+    CheckKind.DATA_RACE: generate_data_race_message,
+    CheckKind.DEADLOCK: generate_deadlock_message,
+    CheckKind.COMMAND_INJECTION: functools.partial(
+        generate_taint_message,
+        kind='command injection'),
+    CheckKind.PATH_TRAVERSAL: functools.partial(
+        generate_taint_message,
+        kind='path traversal'),
+    CheckKind.FORMAT_STRING: functools.partial(
+        generate_taint_message,
+        kind='format string vulnerability'),
+    CheckKind.SQL_INJECTION: functools.partial(
+        generate_taint_message,
+        kind='SQL injection'),
 }
 
 

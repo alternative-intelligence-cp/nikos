@@ -1,8 +1,19 @@
+/*******************************************************************************
+ *
+ * \file
+ * \brief Taint configuration (sources, sinks and sanitizers)
+ *
+ * Author: Alternative Intelligence (NIKOS)
+ *
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
+ *
+ ******************************************************************************/
+
 #pragma once
 
 #include <string>
-#include <vector>
 #include <unordered_set>
+#include <vector>
 
 namespace ikos {
 namespace analyzer {
@@ -22,13 +33,14 @@ public:
   struct Sink {
     std::string name;
     SinkType type;
-    std::vector<unsigned> sensitive_args; // 0-indexed arguments that are sensitive
+    std::vector< unsigned >
+        sensitive_args; // 0-indexed arguments that are sensitive
   };
 
 private:
-  std::unordered_set<std::string> _sources;
-  std::vector<Sink> _sinks;
-  std::unordered_set<std::string> _sanitizers;
+  std::unordered_set< std::string > _sources;
+  std::vector< Sink > _sinks;
+  std::unordered_set< std::string > _sanitizers;
 
 public:
   TaintConfig();
@@ -44,7 +56,6 @@ public:
 
   /// \brief Check if a function is a sanitizer
   bool is_sanitizer(const std::string& name) const;
-
 };
 
 } // end namespace analyzer

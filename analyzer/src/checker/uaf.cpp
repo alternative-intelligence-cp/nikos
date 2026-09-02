@@ -3,9 +3,9 @@
  * \file
  * \brief Use-after-free checker implementation
  *
- * Author: NIKOS Development Team
+ * Author: Alternative Intelligence (NIKOS)
  *
- * Contact: ikos@lists.nasa.gov
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
  *
  * Notices:
  *
@@ -41,8 +41,8 @@
  *
  ******************************************************************************/
 
-#include <ikos/analyzer/checker/uaf.hpp>
 #include <ikos/analyzer/analysis/literal.hpp>
+#include <ikos/analyzer/checker/uaf.hpp>
 #include <ikos/analyzer/json/helper.hpp>
 #include <ikos/analyzer/support/cast.hpp>
 #include <ikos/analyzer/util/log.hpp>
@@ -64,108 +64,87 @@ const char* UafChecker::description() const {
 void UafChecker::check(ar::Statement* stmt,
                        const value::AbstractDomain& inv,
                        CallContext* call_context) {
+  ar::Value* pointer = nullptr;
+  bool is_write = false;
+
   if (auto load = dyn_cast< ar::Load >(stmt)) {
-    // Memory read: check pointer operand
-    ar::Value* ptr_val = load->operand();
-    if (!ptr_val->type()->is_pointer()) {
-      return;
-    }
-    CheckResult r = this->check_mem_access(stmt, ptr_val, /*is_write=*/false, inv);
-    this->display_invariant(r.result, stmt, inv);
-    this->_checks.insert(r.kind,
-                         CheckerName::Uaf,
-                         r.result,
-                         stmt,
-                         call_context,
-                         {r.operand},
-                         r.info);
+    pointer = load->operand();
   } else if (auto store = dyn_cast< ar::Store >(stmt)) {
-    // Memory write: check pointer operand
-    ar::Value* ptr_val = store->pointer();
-    CheckResult r = this->check_mem_access(stmt, ptr_val, /*is_write=*/true, inv);
-    this->display_invariant(r.result, stmt, inv);
-    this->_checks.insert(r.kind,
+    pointer = store->pointer();
+    is_write = true;
+  } else {
+    // Memory accesses performed by library functions (memcpy, strlen, ...)
+    // are checked by the buffer overflow checker
+    return;
+  }
+
+  if (auto r = this->check_mem_access(stmt, pointer, is_write, inv)) {
+    this->display_invariant(r->result, stmt, inv);
+    this->_checks.insert(r->kind,
                          CheckerName::Uaf,
-                         r.result,
+                         r->result,
                          stmt,
                          call_context,
-                         {r.operand},
-                         r.info);
+                         {pointer},
+                         r->info);
   }
-  // Other statement types (calls, arithmetic, etc.) are not pointer dereferences
-  // and therefore are not relevant for UAF. The double-free checker handles free().
 }
 
-UafChecker::CheckResult UafChecker::check_mem_access(
+boost::optional< UafChecker::CheckResult > UafChecker::check_mem_access(
     ar::Statement* stmt,
     ar::Value* pointer,
     bool is_write,
     const value::AbstractDomain& inv) {
-
   if (inv.is_normal_flow_bottom()) {
-    if (auto msg = this->display_uaf_check(Result::Unreachable, stmt, pointer)) {
+    if (auto msg =
+            this->display_uaf_check(Result::Unreachable, stmt, pointer)) {
       *msg << "\n";
     }
-    return {CheckKind::Unreachable, Result::Unreachable, pointer, {}};
+    return CheckResult{CheckKind::Unreachable, Result::Unreachable, {}};
   }
 
   const ScalarLit& ptr = this->_lit_factory.get_scalar(pointer);
 
-  // Uninitialized pointer — not a UAF, flag as UVA
-  if (ptr.is_undefined() ||
-      (ptr.is_pointer_var() &&
-       inv.normal().uninit_is_uninitialized(ptr.var()))) {
-    // Not our concern — UninitializedVariableChecker handles this
-    return {CheckKind::UninitializedVariable, Result::Ok, pointer, {}};
-  }
-
-  // Null pointer — not UAF (NullDereferenceChecker handles this)
-  if (ptr.is_null() ||
-      (ptr.is_pointer_var() && inv.normal().nullity_is_null(ptr.var()))) {
-    return {CheckKind::NullPointerDereference, Result::Ok, pointer, {}};
-  }
-
   if (!ptr.is_pointer_var()) {
-    // Non-variable pointer (constant address etc.) — skip
-    return {CheckKind::UseAfterFree, Result::Ok, pointer, {}};
+    return boost::none; // Constant address
   }
 
-  // Collect points-to set
+  // Uninitialized and null pointers are reported by the uninitialized variable
+  // and null dereference checkers
+  if (inv.normal().uninit_is_uninitialized(ptr.var()) ||
+      inv.normal().nullity_is_null(ptr.var())) {
+    return boost::none;
+  }
+
   PointsToSet addrs = inv.normal().pointer_to_points_to(ptr.var());
 
-  if (addrs.is_empty()) {
-    // Invalid pointer — not UAF specifically
-    return {CheckKind::InvalidPointerDereference, Result::Ok, pointer, {}};
-  } else if (addrs.is_top()) {
-    // Unknown points-to — can't determine UAF safely, skip
-    return {CheckKind::UseAfterFree, Result::Ok, pointer, {}};
+  if (addrs.is_empty() || addrs.is_top()) {
+    // Invalid or unknown pointer, reported by the buffer overflow checker
+    return boost::none;
   }
 
-  // Per-address lifetime check
   bool all_error = true;
   bool all_ok = true;
-  CheckKind worst_kind = CheckKind::UseAfterFree; // refined below
-  bool has_uar = false; // set if any UseAfterReturn found
-
+  bool use_after_return = false;
   JsonDict info;
   JsonList points_to_info;
   info.put("access_kind", to_json(is_write ? "write" : "read"));
-  info.put("points_to_count", static_cast< int >(addrs.size()));
 
   for (MemoryLocation* addr : addrs) {
     JsonDict block_info = {
         {"id", this->_ctx.output_db->memory_locations.insert(addr)}};
 
-    Result loc_result =
-        this->check_memory_location(stmt, pointer, is_write, inv, addr,
-                                    block_info);
+    Result loc_result = this->check_memory_location(stmt,
+                                                    pointer,
+                                                    is_write,
+                                                    inv,
+                                                    addr,
+                                                    block_info);
     block_info.put("status", static_cast< int >(loc_result));
 
-    // Track whether this location is a UAR vs UAF
-    if (isa< LocalMemoryLocation >(addr)) {
-      has_uar = true;
+    if (loc_result != Result::Ok && isa< LocalMemoryLocation >(addr)) {
+      use_after_return = true;
     }
-
     if (loc_result == Result::Error) {
       all_ok = false;
     } else if (loc_result == Result::Warning) {
@@ -179,23 +158,25 @@ UafChecker::CheckResult UafChecker::check_mem_access(
   }
   info.put("points_to", points_to_info);
 
-  // Determine dominant kind: prefer UAR when any local location is involved
-  worst_kind = has_uar ? CheckKind::UseAfterReturn : CheckKind::UseAfterFree;
+  CheckKind kind =
+      use_after_return ? CheckKind::UseAfterReturn : CheckKind::UseAfterFree;
+  const char* what = use_after_return ? "use after return" : "use after free";
 
   if (all_error) {
     if (auto msg = this->display_uaf_check(Result::Error, stmt, pointer)) {
-      *msg << (worst_kind == CheckKind::UseAfterReturn
-                   ? ": use after return\n"
-                   : ": use after free\n");
+      *msg << ": " << what << "\n";
     }
-    return {worst_kind, Result::Error, pointer, std::move(info)};
+    return CheckResult{kind, Result::Error, std::move(info)};
   } else if (!all_ok) {
     if (auto msg = this->display_uaf_check(Result::Warning, stmt, pointer)) {
-      *msg << ": possible use after free\n";
+      *msg << ": possible " << what << "\n";
     }
-    return {worst_kind, Result::Warning, pointer, std::move(info)};
+    return CheckResult{kind, Result::Warning, std::move(info)};
   } else {
-    return {CheckKind::UseAfterFree, Result::Ok, pointer, {}};
+    if (auto msg = this->display_uaf_check(Result::Ok, stmt, pointer)) {
+      *msg << ": memory is allocated\n";
+    }
+    return CheckResult{CheckKind::UseAfterFree, Result::Ok, {}};
   }
 }
 

@@ -107,8 +107,9 @@ private:
 
 private:
   /// \brief Dispay the pointer alignment check, if requested
-  std::optional< LogMessage > display_alignment_check(
-      Result result, ar::Statement* stmt, ar::Value* operand) const;
+  std::optional< LogMessage > display_alignment_check(Result result,
+                                                      ar::Statement* stmt,
+                                                      ar::Value* operand) const;
 
 }; // end class PointerAlignmentChecker
 

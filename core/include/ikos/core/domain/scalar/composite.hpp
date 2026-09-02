@@ -47,8 +47,8 @@
 #include <ikos/core/domain/nullity/abstract_domain.hpp>
 #include <ikos/core/domain/scalar/abstract_domain.hpp>
 #include <ikos/core/domain/separate_domain.hpp>
-#include <ikos/core/domain/uninitialized/abstract_domain.hpp>
 #include <ikos/core/domain/taint/abstract_domain.hpp>
+#include <ikos/core/domain/uninitialized/abstract_domain.hpp>
 
 namespace ikos {
 namespace core {
@@ -226,7 +226,7 @@ public:
     }
 
     this->_taint.normalize();
-    if (this->_nullity.is_bottom()) {
+    if (this->_taint.is_bottom()) {
       this->set_to_bottom();
       return;
     }
@@ -252,13 +252,15 @@ private:
 
 public:
   bool is_bottom() const override {
-    return this->_uninitialized.is_bottom() || this->_nullity.is_bottom() || this->_taint.is_bottom() ||
-           this->_points_to_map.is_bottom() || this->_integer.is_bottom();
+    return this->_uninitialized.is_bottom() || this->_nullity.is_bottom() ||
+           this->_taint.is_bottom() || this->_points_to_map.is_bottom() ||
+           this->_integer.is_bottom();
   }
 
   bool is_top() const override {
-    return this->_uninitialized.is_top() && this->_nullity.is_top() && this->_taint.is_top() &&
-           this->_points_to_map.is_top() && this->_integer.is_top();
+    return this->_uninitialized.is_top() && this->_nullity.is_top() &&
+           this->_taint.is_top() && this->_points_to_map.is_top() &&
+           this->_integer.is_top();
   }
 
   void set_to_bottom() override {
@@ -409,7 +411,6 @@ public:
       this->_integer.widen_with(other._integer);
       this->_nullity.widen_with(other._nullity);
       this->_taint.widen_with(other._taint);
-      this->_taint.widen_with(other._taint);
       this->_points_to_map.widen_with(other._points_to_map);
     }
   }
@@ -425,7 +426,6 @@ public:
       this->_uninitialized.widen_with(other._uninitialized);
       this->_integer.widen_threshold_with(other._integer, threshold);
       this->_nullity.widen_with(other._nullity);
-      this->_taint.widen_with(other._taint);
       this->_taint.widen_with(other._taint);
       this->_points_to_map.widen_with(other._points_to_map);
     }
@@ -457,7 +457,6 @@ public:
       this->_integer.narrow_with(other._integer);
       this->_nullity.narrow_with(other._nullity);
       this->_taint.narrow_with(other._taint);
-      this->_taint.narrow_with(other._taint);
       this->_points_to_map.narrow_with(other._points_to_map);
     }
   }
@@ -473,7 +472,6 @@ public:
       this->_uninitialized.narrow_with(other._uninitialized);
       this->_integer.narrow_threshold_with(other._integer, threshold);
       this->_nullity.narrow_with(other._nullity);
-      this->_taint.narrow_with(other._taint);
       this->_taint.narrow_with(other._taint);
       this->_points_to_map.narrow_with(other._points_to_map);
     }
@@ -708,7 +706,7 @@ public:
 
     Taint t = Taint::untainted();
     for (const auto& term : e) {
-      t.join_with(this->_taint.get(term.first));
+      t.propagate(this->_taint.get(term.first));
     }
     this->_taint.set(x, t);
   }
@@ -1006,12 +1004,14 @@ public:
     ikos_assert(ScalarVariableTrait::is_float(x));
 
     this->_uninitialized.assign_uninitialized(x);
+    this->_taint.forget(x);
   }
 
   void float_assign_nondet(VariableRef x) override {
     ikos_assert(ScalarVariableTrait::is_float(x));
 
     this->_uninitialized.assign_initialized(x);
+    this->_taint.forget(x);
   }
 
   void float_assign(VariableRef x, VariableRef y) override {
@@ -1148,6 +1148,7 @@ public:
 
     this->_uninitialized.assign_initialized(p);
     this->_nullity.set(p, nullity);
+    this->_taint.assign_untainted(p);
     this->_points_to_map.set(p, PointsToSetT{addr});
     VariableRef offset = ScalarVariableTrait::offset_var(p);
     this->_integer.assign(offset,
@@ -1164,6 +1165,7 @@ public:
 
     this->_uninitialized.assign_initialized(p);
     this->_nullity.assign_null(p);
+    this->_taint.assign_untainted(p);
     this->_points_to_map.set(p, PointsToSetT::empty());
     VariableRef offset = ScalarVariableTrait::offset_var(p);
     this->_integer.assign(offset,
@@ -1180,6 +1182,7 @@ public:
 
     this->_uninitialized.assign_uninitialized(p);
     this->_nullity.forget(p);
+    this->_taint.forget(p);
     this->_points_to_map.set(p, PointsToSetT::empty());
     this->_integer.forget(ScalarVariableTrait::offset_var(p));
   }
@@ -1193,6 +1196,7 @@ public:
 
     this->_uninitialized.assign_initialized(p);
     this->_nullity.forget(p);
+    this->_taint.forget(p);
     this->_points_to_map.forget(p);
     this->_integer.forget(ScalarVariableTrait::offset_var(p));
   }
@@ -1302,7 +1306,7 @@ public:
 
     Taint t = this->_taint.get(q);
     for (const auto& term : o) {
-      t.join_with(this->_taint.get(term.first));
+      t.propagate(this->_taint.get(term.first));
     }
     this->_taint.set(p, t);
   }
@@ -1588,7 +1592,6 @@ public:
 
     this->_uninitialized.assign_uninitialized(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.forget(x);
     this->_taint.forget(x);
     this->_points_to_map.forget(x);
@@ -1604,7 +1607,6 @@ public:
 
     this->_uninitialized.assign_initialized(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.forget(x);
     this->_taint.forget(x);
     this->_points_to_map.forget(x);
@@ -1622,12 +1624,11 @@ public:
     this->_uninitialized.assign_initialized(x);
     if (IntVariableTrait::sign(x) == n.sign()) {
       this->_integer.assign(x, n);
-    this->_taint.assign_untainted(x);
     } else {
       this->_integer.assign(x, n.sign_cast(IntVariableTrait::sign(x)));
     }
     this->_nullity.forget(x);
-    this->_taint.forget(x);
+    this->_taint.assign_untainted(x);
     this->_points_to_map.forget(x);
     this->_integer.forget(ScalarVariableTrait::offset_var(x));
   }
@@ -1641,7 +1642,6 @@ public:
 
     this->_uninitialized.assign_initialized(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.forget(x);
     this->_taint.forget(x);
     this->_points_to_map.forget(x);
@@ -1665,7 +1665,7 @@ public:
       this->_integer.apply(IntUnaryOperator::SignCast, x, y);
     }
     this->_nullity.forget(x);
-    this->_taint.forget(x);
+    this->_taint.assign(x, y);
     this->_points_to_map.forget(x);
     this->_integer.forget(ScalarVariableTrait::offset_var(x));
   }
@@ -1679,7 +1679,6 @@ public:
 
     this->_uninitialized.assign_initialized(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.forget(x);
     this->_taint.forget(x);
     this->_points_to_map.forget(x);
@@ -1695,7 +1694,6 @@ public:
 
     this->_uninitialized.assign_initialized(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.assign_null(x);
     this->_taint.assign_untainted(x);
     this->_points_to_map.set(x, PointsToSetT::empty());
@@ -1735,7 +1733,6 @@ public:
 
     this->_uninitialized.assign(x, y);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.assign(x, y);
     this->_taint.assign(x, y);
     this->_points_to_map.set(x, this->_points_to_map.get(y));
@@ -1759,6 +1756,7 @@ public:
     } else {
       this->_integer.apply(IntUnaryOperator::SignCast, x, y);
     }
+    this->_taint.assign(x, y);
   }
 
   void dynamic_read_pointer(VariableRef x, VariableRef y) override {
@@ -1799,7 +1797,6 @@ public:
 
     this->_uninitialized.forget(x);
     this->_integer.forget(x);
-    this->_taint.forget(x);
     this->_nullity.forget(x);
     this->_taint.forget(x);
     this->_points_to_map.forget(x);
@@ -1877,7 +1874,7 @@ public:
       }
     } else {
       this->_integer.forget(x);
-    this->_taint.forget(x);
+      this->_taint.forget(x);
     }
   }
 

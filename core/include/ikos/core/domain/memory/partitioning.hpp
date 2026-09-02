@@ -1606,13 +1606,33 @@ public:
     }
   }
 
-  bool taint_is_memory_tainted(VariableRef p) const override {
-    for (const auto& partition : this->_partitions) {
-      if (partition.memory.taint_is_memory_tainted(p)) {
-        return true;
-      }
+  void taint_set_memory_possibly_tainted(VariableRef p) override {
+    for (auto& partition : this->_partitions) {
+      partition.memory.taint_set_memory_possibly_tainted(p);
     }
-    return false;
+  }
+
+  void taint_set_memory_overwritten(VariableRef p) override {
+    for (auto& partition : this->_partitions) {
+      partition.memory.taint_set_memory_overwritten(p);
+    }
+  }
+
+  bool taint_is_memory_tainted(VariableRef p) const override {
+    return std::all_of(this->_partitions.begin(),
+                       this->_partitions.end(),
+                       [&](const auto& partition) {
+                         return partition.memory.taint_is_memory_tainted(p);
+                       });
+  }
+
+  bool taint_is_memory_possibly_tainted(VariableRef p) const override {
+    return std::any_of(this->_partitions.begin(),
+                       this->_partitions.end(),
+                       [&](const auto& partition) {
+                         return partition.memory
+                             .taint_is_memory_possibly_tainted(p);
+                       });
   }
 
   /// @}

@@ -11,10 +11,11 @@ namespace core {
 /// \brief Lockset abstract domain
 ///
 /// Tracks the set of held locks.
-/// join = intersection (if a lock is held on path A but not path B, it's not held after the merge)
-/// meet = union
+/// join = intersection (if a lock is held on path A but not path B, it's not
+/// held after the merge) meet = union
 template < typename MemoryLocationRef >
-class LocksetDomain final : public AbstractDomain< LocksetDomain< MemoryLocationRef > > {
+class LocksetDomain final
+    : public AbstractDomain< LocksetDomain< MemoryLocationRef > > {
 private:
   using PatriciaTreeSetT = PatriciaTreeSet< MemoryLocationRef >;
 
@@ -45,7 +46,9 @@ public:
   void normalize() override {}
 
   bool is_bottom() const override { return this->_is_bottom; }
-  bool is_top() const override { return !this->_is_bottom && this->_set.empty(); }
+  bool is_top() const override {
+    return !this->_is_bottom && this->_set.empty();
+  }
 
   void set_to_bottom() override {
     this->_is_bottom = true;
@@ -58,15 +61,19 @@ public:
   }
 
   bool leq(const LocksetDomain& other) const override {
-    if (this->is_bottom()) return true;
-    if (other.is_bottom()) return false;
+    if (this->is_bottom())
+      return true;
+    if (other.is_bottom())
+      return false;
     // Lockset L1 <= L2 means L1 has MORE or EQUAL locks than L2
     return other._set.is_subset_of(this->_set);
   }
 
   bool equals(const LocksetDomain& other) const override {
-    if (this->is_bottom()) return other.is_bottom();
-    if (other.is_bottom()) return false;
+    if (this->is_bottom())
+      return other.is_bottom();
+    if (other.is_bottom())
+      return false;
     return this->_set.equals(other._set);
   }
 
@@ -99,22 +106,26 @@ public:
   }
 
   void add(MemoryLocationRef lock) {
-    if (this->is_bottom()) return;
+    if (this->is_bottom())
+      return;
     this->_set.insert(lock);
   }
 
   void remove(MemoryLocationRef lock) {
-    if (this->is_bottom()) return;
+    if (this->is_bottom())
+      return;
     this->_set.erase(lock);
   }
 
   bool contains(MemoryLocationRef lock) const {
-    if (this->is_bottom()) return true;
+    if (this->is_bottom())
+      return true;
     return this->_set.contains(lock);
   }
 
   bool empty() const {
-    if (this->is_bottom()) return false;
+    if (this->is_bottom())
+      return false;
     return this->_set.empty();
   }
 

@@ -54,6 +54,7 @@ import sqlite3
 import sys
 import threading
 import webbrowser
+from urllib.parse import parse_qs, urlparse
 
 from ikos import args
 from ikos import colors
@@ -136,7 +137,7 @@ class RequestHandler(BaseHTTPRequestHandler):
              self._serve_static),
             (r'^/settings$',
              self._serve_settings),
-            (r'^/report/(?P<id>[0-9]+)(\?k=(?P<kinds_filter>[A-Z0-9]+))?$',
+            (r'^/report/(?P<id>[0-9]+)$',
              self._serve_report),
             (r'^/api/v1/summary$',
              self._serve_api_summary),
@@ -238,11 +239,13 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         if 'kind' in params:
             try:
-                kind_int = CheckKind.from_short_name(params['kind'][0])
-                where_clauses.append('c.kind = ?')
-                sql_params.append(int(kind_int))
-            except Exception:
-                pass
+                kind = CheckKind.from_short_name(params['kind'][0])
+            except KeyError:
+                self._send_json({'error': 'unknown check kind: %s'
+                                 % params['kind'][0]}, status=400)
+                return
+            where_clauses.append('c.kind = ?')
+            sql_params.append(kind)
 
         if 'file_id' in params:
             where_clauses.append('s.file_id = ?')
@@ -420,7 +423,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         if not param:
             return filter
 
-        param = [int(param[i:i + 2], 16) for i in range(0, len(param), 2)]
+        try:
+            param = [int(param[i:i + 2], 16)
+                     for i in range(0, len(param), 2)]
+        except ValueError:
+            # malformed filter: show every kind
+            return filter
 
         for kind in view_report.kinds:
             try:
@@ -469,9 +477,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     # File report
 
-    def _serve_report(self, id, kinds_filter):
+    def _serve_report(self, id):
         ''' Serve a specific report for a file '''
         id = int(id)
+        kinds_filter = parse_qs(urlparse(self.path).query).get('k', [None])[0]
         view_report = View.get().report
 
         try:
@@ -819,7 +828,7 @@ def parse_arguments(argv):
     parser.add_argument('--api-only',
                         dest='api_only',
                         action='store_true',
-                        help='Run headlessly without serving HTML or opening a browser',
+                        help='Do not open a browser (the HTML pages are still served)',
                         default=False)
 
     return parser.parse_args(argv)

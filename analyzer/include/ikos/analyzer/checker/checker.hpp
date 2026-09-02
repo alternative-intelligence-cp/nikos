@@ -162,7 +162,7 @@ protected:
   ///
   /// \return a log message if the check should be displayed
   inline std::optional< LogMessage > display_check(Result result,
-                                                    ar::Statement* stmt) const {
+                                                   ar::Statement* stmt) const {
     if (this->display_check(result)) {
       LogMessage msg = log::msg();
       this->display_stmt_location(msg, stmt);

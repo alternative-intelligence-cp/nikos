@@ -58,10 +58,11 @@
 #include <ikos/analyzer/analysis/literal.hpp>
 #include <ikos/analyzer/analysis/liveness.hpp>
 #include <ikos/analyzer/analysis/option.hpp>
-#include <ikos/analyzer/checker/taint_config.hpp>
 #include <ikos/analyzer/analysis/pointer/value.hpp>
+#include <ikos/analyzer/checker/taint_config.hpp>
 #include <ikos/analyzer/support/assert.hpp>
 #include <ikos/analyzer/support/cast.hpp>
+#include <ikos/core/value/taint.hpp>
 
 namespace ikos {
 namespace analyzer {
@@ -831,16 +832,14 @@ private:
 
 public:
   /// \brief Deallocate the memory for the given local variables
+  ///
+  /// The pointers on the local variables are kept, so that a returned pointer
+  /// on a local variable (a use-after-return) can be matched with the result
+  /// of the call, see forget_local_variables().
   void deallocate_local_variables(ar::Function::LocalVariableIterator begin,
                                   ar::Function::LocalVariableIterator end) {
     for (auto it = begin; it != end; ++it) {
-      LocalVariable* var = this->_var_factory.get_local(*it);
       MemoryLocation* addr = this->_mem_factory.get_local(*it);
-
-      // Forget local variable pointer
-      this->_inv.normal().pointer_forget(var);
-      this->_inv.caught_exceptions().pointer_forget(var);
-      this->_inv.propagated_exceptions().pointer_forget(var);
 
       // Forget the memory content
       this->_inv.normal().mem_forget(addr);
@@ -860,6 +859,20 @@ public:
         this->_inv.caught_exceptions().int_forget(alloc_size_var);
         this->_inv.propagated_exceptions().int_forget(alloc_size_var);
       }
+    }
+  }
+
+  /// \brief Forget the pointers on the given local variables
+  ///
+  /// This is called once the function returned, and the return value was
+  /// matched with the result of the call.
+  void forget_local_variables(ar::Function::LocalVariableIterator begin,
+                              ar::Function::LocalVariableIterator end) {
+    for (auto it = begin; it != end; ++it) {
+      LocalVariable* var = this->_var_factory.get_local(*it);
+      this->_inv.normal().pointer_forget(var);
+      this->_inv.caught_exceptions().pointer_forget(var);
+      this->_inv.propagated_exceptions().pointer_forget(var);
     }
   }
 
@@ -2294,17 +2307,6 @@ public:
       case ar::Intrinsic::LibcppEndCatch: {
         this->exec_end_catch(call);
       } break;
-      case ar::Intrinsic::LibcppUniquePtrMove: {
-        // Model the move as a potential write to the source pointer's contents
-        // (the moved-from unique_ptr's internal pointer is set to null by the
-        // move constructor). This is handled conservatively as a write to the
-        // first argument (source unique_ptr).
-        this->exec_unknown_call(call,
-                                /* may_write_params = */ true,
-                                /* ignore_unknown_write = */ false,
-                                /* may_write_globals = */ false,
-                                /* may_throw_exc = */ false);
-      } break;
       case ar::Intrinsic::LibcppCoroAlloc: {
         // Coroutine frame allocation: modeled like operator new
         this->exec_new(call);
@@ -2313,8 +2315,18 @@ public:
         // Coroutine frame deallocation: modeled like operator delete
         this->exec_free(call);
       } break;
-      default: {
+      // <pthread.h>
+      case ar::Intrinsic::LibcPthreadCreate:
+      case ar::Intrinsic::LibcPthreadJoin:
+      case ar::Intrinsic::LibcPthreadMutexLock:
+      case ar::Intrinsic::LibcPthreadMutexUnlock: {
+        // The value analysis does not model threads. These are handled as
+        // unknown external calls, as they were before being intrinsics. The
+        // concurrency checker interprets them separately.
         this->exec_unknown_extern_call(call);
+      } break;
+      default: {
+        ikos_unreachable("unreachable");
       } break;
     }
   }
@@ -2379,6 +2391,12 @@ public:
       return;
     }
 
+    // Taint of the call, computed before the memory is forgotten
+    core::Taint call_taint = core::Taint::untainted();
+    if (this->taint_enabled()) {
+      call_taint = this->taint_of_unknown_call(call);
+    }
+
     if (may_write_globals) {
       // Forget all memory contents
       this->_inv.normal().mem_forget_all();
@@ -2430,63 +2448,227 @@ public:
         ikos_assert_msg(ret.scalar().is_var(),
                         "left hand side is not a variable");
         this->_inv.normal().scalar_assign_nondet(ret.scalar().var());
-        
-        // Taint Analysis: check if this is a taint source or sanitizer
-        if (this->_ctx.taint_config) {
-          auto called_op = call->called();
-          if (auto called_fn =
-                  dyn_cast< ar::FunctionPointerConstant >(called_op)) {
-            // Strip ar.libc.* prefix so config entries using standard names
-            // (e.g., "getenv") also match future AR-intrinsic sources.
-            const std::string& raw = called_fn->function()->name();
-            static auto strip = [](const std::string& n) -> std::string {
-              for (const char* p : {"ar.libc.", "ar.libcpp.", "ar.ikos."}) {
-                std::size_t plen = std::strlen(p);
-                if (n.size() > plen && n.compare(0, plen, p) == 0)
-                  return n.substr(plen);
-              }
-              return n;
-            };
-            std::string canon = strip(raw);
-            if (this->_ctx.taint_config->is_source(canon)) {
-              this->_inv.normal().taint_assign_labeled(ret.scalar().var(), canon);
-            } else if (this->_ctx.taint_config->is_sanitizer(canon)) {
-              this->_inv.normal().taint_assign_untainted(ret.scalar().var());
-            }
-          }
-        }
       } else if (ret.is_aggregate()) {
         ikos_assert_msg(ret.aggregate().is_var(),
                         "left hand side is not a variable");
         Variable* ret_ptr = this->aggregate_pointer(ret.aggregate());
         this->_inv.normal().mem_forget_reachable(ret_ptr);
-        
-        // Taint Analysis: aggregate return values (rare but possible)
-        if (this->_ctx.taint_config) {
-          auto called_op = call->called();
-          if (auto called_fn =
-                  dyn_cast< ar::FunctionPointerConstant >(called_op)) {
-            const std::string& raw = called_fn->function()->name();
-            static auto strip2 = [](const std::string& n) -> std::string {
-              for (const char* p : {"ar.libc.", "ar.libcpp.", "ar.ikos."}) {
-                std::size_t plen = std::strlen(p);
-                if (n.size() > plen && n.compare(0, plen, p) == 0)
-                  return n.substr(plen);
-              }
-              return n;
-            };
-            if (this->_ctx.taint_config->is_source(strip2(raw))) {
-              this->_inv.normal().taint_assign_labeled(ret_ptr, strip2(raw));
-            }
-          }
-        }
       } else {
         ikos_unreachable("unexpected left hand side");
       }
     }
+
+    if (this->taint_enabled()) {
+      this->taint_apply_unknown_call(call,
+                                     call_taint,
+                                     may_write_params || may_write_globals);
+    }
   }
 
 private:
+  /// @}
+  /// \name Taint analysis
+  /// @{
+
+  /// \brief Return true if the taint analysis is enabled
+  bool taint_enabled() const { return this->_ctx.taint_config != nullptr; }
+
+  /// \brief Return the name of the called function, without the prefix of AR
+  /// intrinsics, or an empty string for an indirect call
+  static std::string taint_callee_name(ar::CallBase* call) {
+    auto fun = dyn_cast< ar::FunctionPointerConstant >(call->called());
+    if (fun == nullptr) {
+      return "";
+    }
+    const std::string& name = fun->function()->name();
+    // AR intrinsics, and the glibc aliases of the C standard functions
+    for (const char* prefix :
+         {"ar.libc.", "ar.libcpp.", "ar.ikos.", "__isoc99_", "__isoc23_"}) {
+      std::size_t length = std::strlen(prefix);
+      if (name.compare(0, length, prefix) == 0) {
+        return name.substr(length);
+      }
+    }
+    return name;
+  }
+
+  /// \brief Return true if the given operand is tainted, or is a pointer on
+  /// tainted memory
+  bool taint_is_tainted_operand(const Literal& lit) const {
+    if (!lit.is_scalar() || !lit.scalar().is_var()) {
+      return false;
+    }
+    Variable* var = lit.scalar().var();
+    return this->_inv.normal().taint_is_tainted(var) ||
+           (lit.scalar().is_pointer_var() &&
+            this->_inv.normal().taint_is_memory_tainted(var));
+  }
+
+  /// \brief Return true if the given operand is possibly tainted, or is a
+  /// pointer on possibly tainted memory
+  bool taint_is_possibly_tainted_operand(const Literal& lit) const {
+    if (!lit.is_scalar() || !lit.scalar().is_var()) {
+      return false;
+    }
+    Variable* var = lit.scalar().var();
+    return !this->_inv.normal().taint_is_untainted(var) ||
+           (lit.scalar().is_pointer_var() &&
+            this->_inv.normal().taint_is_memory_possibly_tainted(var));
+  }
+
+  /// \brief Mark the memory pointed by `ptr` as coming from the taint source
+  /// `name`, if the taint configuration lists it as a source
+  void taint_source_memory(const ScalarLit& ptr, const char* name) {
+    if (this->taint_enabled() && ptr.is_pointer_var() &&
+        this->_ctx.taint_config->is_source(name)) {
+      this->_inv.normal().taint_set_memory_tainted(ptr.var());
+    }
+  }
+
+  /// \brief Propagate the taint of the arguments `first` to `last` (excluded)
+  /// of the call to the memory pointed by the argument `dest`
+  ///
+  /// This models string functions writing their arguments in a buffer, such as
+  /// strcpy or sprintf. If `overwrite` is true, the function writes from the
+  /// beginning of the buffer, so that untainted arguments make the buffer
+  /// possibly tainted only.
+  void taint_propagate_to_memory(ar::CallBase* call,
+                                 std::size_t dest,
+                                 std::size_t first,
+                                 std::size_t last,
+                                 bool overwrite) {
+    if (!this->taint_enabled()) {
+      return;
+    }
+
+    const ScalarLit& dest_lit =
+        this->_lit_factory.get_scalar(call->argument(dest));
+    if (!dest_lit.is_pointer_var()) {
+      return;
+    }
+
+    bool tainted = false;
+    bool possibly_tainted = false;
+    for (std::size_t i = first; i < last && i < call->num_arguments(); i++) {
+      const Literal& arg = this->_lit_factory.get(call->argument(i));
+      if (this->taint_is_tainted_operand(arg)) {
+        tainted = true;
+      } else if (this->taint_is_possibly_tainted_operand(arg)) {
+        possibly_tainted = true;
+      }
+    }
+
+    if (tainted) {
+      this->_inv.normal().taint_set_memory_tainted(dest_lit.var());
+    } else if (possibly_tainted) {
+      this->_inv.normal().taint_set_memory_possibly_tainted(dest_lit.var());
+    } else if (overwrite) {
+      this->_inv.normal().taint_set_memory_overwritten(dest_lit.var());
+    }
+  }
+
+  /// \brief Propagate the taint of the memory pointed by `src` to the memory
+  /// pointed by `dest` (memory copies)
+  void taint_copy_memory(const ScalarLit& dest, const ScalarLit& src) {
+    if (!this->taint_enabled() || !dest.is_pointer_var() ||
+        !src.is_pointer_var()) {
+      return;
+    }
+    if (this->_inv.normal().taint_is_memory_tainted(src.var())) {
+      this->_inv.normal().taint_set_memory_tainted(dest.var());
+    } else if (this->_inv.normal().taint_is_memory_possibly_tainted(
+                   src.var())) {
+      this->_inv.normal().taint_set_memory_possibly_tainted(dest.var());
+    }
+  }
+
+  /// \brief Return the taint of a call to an unknown function
+  ///
+  /// The called function can be a source listed in the taint configuration
+  /// (the call is tainted), a sanitizer (the call is untainted), or any other
+  /// function, in which case the taint of its arguments flows to the call.
+  ///
+  /// This must be called before the memory pointed by the arguments is
+  /// forgotten.
+  core::Taint taint_of_unknown_call(ar::CallBase* call) {
+    std::string name = taint_callee_name(call);
+    if (!name.empty() && this->_ctx.taint_config->is_source(name)) {
+      return core::Taint::tainted(name);
+    }
+    if (!name.empty() && this->_ctx.taint_config->is_sanitizer(name)) {
+      return core::Taint::untainted();
+    }
+
+    core::Taint taint = core::Taint::untainted();
+    for (auto it = call->arg_begin(), et = call->arg_end(); it != et; ++it) {
+      // Constants and global variables (e.g, string literals) are untainted
+      if (isa< ar::GlobalVariable >(*it) || (*it)->is_constant()) {
+        continue;
+      }
+      const Literal& arg = this->_lit_factory.get(*it);
+      if (!arg.is_scalar() || !arg.scalar().is_var()) {
+        continue;
+      }
+      Variable* var = arg.scalar().var();
+      taint.propagate(this->_inv.normal().taint_to_taint(var));
+      if (arg.scalar().is_pointer_var()) {
+        if (this->_inv.normal().taint_is_memory_tainted(var)) {
+          taint.propagate(core::Taint::tainted());
+        } else if (this->_inv.normal().taint_is_memory_possibly_tainted(var)) {
+          taint.propagate(core::Taint::top());
+        }
+      }
+    }
+    return taint;
+  }
+
+  /// \brief Apply the taint of a call to an unknown function to its result,
+  /// and to the memory pointed by its pointer arguments if the function may
+  /// write to it
+  void taint_apply_unknown_call(ar::CallBase* call,
+                                const core::Taint& taint,
+                                bool may_write_memory) {
+    // Result
+    if (call->has_result()) {
+      const Literal& ret = this->_lit_factory.get(call->result());
+      if (ret.is_scalar()) {
+        this->_inv.normal().taint_set(ret.scalar().var(), taint);
+      } else if (ret.is_aggregate() && taint.is_tainted()) {
+        this->_inv.normal().taint_set_memory_tainted(
+            this->aggregate_pointer(ret.aggregate()));
+      } else if (ret.is_aggregate() && taint.is_top()) {
+        this->_inv.normal().taint_set_memory_possibly_tainted(
+            this->aggregate_pointer(ret.aggregate()));
+      }
+    }
+
+    // Memory pointed by the pointer arguments. A source always writes to it.
+    std::string name = taint_callee_name(call);
+    bool is_source = !name.empty() && this->_ctx.taint_config->is_source(name);
+    if (taint.is_untainted() || !(may_write_memory || is_source)) {
+      return;
+    }
+    for (auto it = call->arg_begin(), et = call->arg_end(); it != et; ++it) {
+      // Global variables (e.g, string literals) are not written
+      if (isa< ar::GlobalVariable >(*it) || (*it)->is_constant()) {
+        continue;
+      }
+      const Literal& arg = this->_lit_factory.get(*it);
+      if (!arg.is_scalar() || !arg.scalar().is_pointer_var()) {
+        continue;
+      }
+      Variable* ptr = arg.scalar().var();
+      if (this->_inv.normal().nullity_is_null(ptr)) {
+        continue;
+      }
+      if (taint.is_tainted()) {
+        this->_inv.normal().taint_set_memory_tainted(ptr);
+      } else {
+        this->_inv.normal().taint_set_memory_possibly_tainted(ptr);
+      }
+    }
+  }
+
   /// @}
   /// \name Execution of intrinsic functions
   /// @{
@@ -2527,6 +2709,9 @@ private:
       }
     }
 
+    // Taint propagation from src to dest
+    this->taint_copy_memory(dest, src);
+
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
       ikos_assert_msg(lhs.is_pointer_var(),
@@ -2558,6 +2743,9 @@ private:
     } else {
       this->_inv.normal().mem_set(dest.var(), value, size);
     }
+
+    // Taint propagation from the byte to dest
+    this->taint_propagate_to_memory(call, 0, 1, 2, /* overwrite = */ true);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3120,14 +3308,8 @@ private:
       ikos_unreachable("unreachable");
     }
 
-    // Taint propagation: read() always reads from external source
-    // Write a 1-byte cell then mark it tainted
-    {
-      auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-      auto val = ScalarLit::machine_int(MachineInt(0, 8, Unsigned));
-      this->_inv.normal().mem_write(ptr.var(), val, one);
-      this->_inv.normal().taint_set_memory_tainted(ptr.var());
-    }
+    // The content of the buffer comes from a taint source
+    this->taint_source_memory(ptr, "read");
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3162,14 +3344,8 @@ private:
       this->_inv.normal().mem_abstract_reachable(ptr.var());
     }
 
-    // Taint propagation: gets() always reads from stdin
-    // Write a 1-byte cell then mark it tainted
-    {
-      auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-      auto val = ScalarLit::machine_int(MachineInt(0, 8, Unsigned));
-      this->_inv.normal().mem_write(ptr.var(), val, one);
-      this->_inv.normal().taint_set_memory_tainted(ptr.var());
-    }
+    // The content of the buffer comes from a taint source
+    this->taint_source_memory(ptr, "gets");
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3222,14 +3398,8 @@ private:
       ikos_unreachable("unreachable");
     }
 
-    // Taint propagation: fgets() always reads from external source
-    // Write a 1-byte cell then mark it tainted
-    {
-      auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-      auto val = ScalarLit::machine_int(MachineInt(0, 8, Unsigned));
-      this->_inv.normal().mem_write(ptr.var(), val, one);
-      this->_inv.normal().taint_set_memory_tainted(ptr.var());
-    }
+    // The content of the buffer comes from a taint source
+    this->taint_source_memory(ptr, "fgets");
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3270,16 +3440,12 @@ private:
       this->_inv.normal().mem_abstract_reachable(ptr.var());
     }
 
-    // Taint propagation: if any argument >= 2 is tainted, taint the output buffer
-    for (unsigned i = 2; i < call->num_arguments(); ++i) {
-      const ScalarLit& arg_lit = this->_lit_factory.get_scalar(call->argument(i));
-      if (arg_lit.is_var() && this->_inv.normal().taint_is_tainted(arg_lit.var())) {
-        // Write a 1-byte tainted cell to mark the buffer as tainted
-        auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-        this->_inv.normal().mem_write(ptr.var(), arg_lit, one);
-        break;
-      }
-    }
+    // Taint propagation from the format and the arguments to the buffer
+    this->taint_propagate_to_memory(call,
+                                    0,
+                                    1,
+                                    call->num_arguments(),
+                                    /* overwrite = */ true);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3330,25 +3496,12 @@ private:
       }
     }
 
-    // Taint propagation: if any argument >= 2 is tainted, taint the output buffer
-    bool is_tainted = false;
-    boost::optional<ScalarLit> tainted_lit;
-    for (unsigned i = 2; i < call->num_arguments(); ++i) {
-      const ScalarLit& arg_lit = this->_lit_factory.get_scalar(call->argument(i));
-      if (arg_lit.is_var() && this->_inv.normal().taint_is_tainted(arg_lit.var())) {
-        is_tainted = true;
-        tainted_lit = arg_lit;
-        break;
-      }
-    }
-    if (is_tainted && size.is_machine_int() && tainted_lit) {
-      // Write the tainted variable to the memory buffer to propagate taint to the memory cells
-      MachineInt sz = size.machine_int();
-      if (sz.sign() == Signed) {
-        sz = sz.cast(sz.bit_width(), Unsigned);
-      }
-      this->_inv.normal().mem_write(ptr.var(), *tainted_lit, sz);
-    }
+    // Taint propagation from the format and the arguments to the buffer
+    this->taint_propagate_to_memory(call,
+                                    0,
+                                    2,
+                                    call->num_arguments(),
+                                    /* overwrite = */ true);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3542,14 +3695,7 @@ private:
     }
 
     // Taint propagation from src to dest
-    {
-      const ScalarLit& src_lit = this->_lit_factory.get_scalar(call->argument(1));
-      if (src_lit.is_var() && this->_inv.normal().taint_is_tainted(src_lit.var())) {
-        // Write a 1-byte tainted cell to mark the buffer as tainted
-        auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-        this->_inv.normal().mem_write(dest.var(), src_lit, one);
-      }
-    }
+    this->taint_propagate_to_memory(call, 0, 1, 2, /* overwrite = */ true);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3597,20 +3743,7 @@ private:
     }
 
     // Taint propagation from src to dest
-    {
-      const ScalarLit& src_lit = this->_lit_factory.get_scalar(call->argument(1));
-      if (src_lit.is_var() && this->_inv.normal().taint_is_tainted(src_lit.var())) {
-        if (size.is_machine_int()) {
-          MachineInt sz = size.machine_int();
-          if (sz.sign() == Signed) {
-            sz = sz.cast(sz.bit_width(), Unsigned);
-          }
-          this->_inv.normal().mem_write(dest.var(), src_lit, sz);
-        } else {
-          this->_inv.normal().taint_assign_tainted(dest.var());
-        }
-      }
-    }
+    this->taint_propagate_to_memory(call, 0, 1, 2, /* overwrite = */ true);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3652,14 +3785,7 @@ private:
     }
 
     // Taint propagation from s2 to s1
-    {
-      const ScalarLit& s2_lit = this->_lit_factory.get_scalar(call->argument(1));
-      if (s2_lit.is_var() && this->_inv.normal().taint_is_tainted(s2_lit.var())) {
-        // Write a 1-byte tainted cell to mark the buffer as tainted
-        auto one = MachineInt(1, this->_data_layout.pointers.bit_width, Unsigned);
-        this->_inv.normal().mem_write(s1.var(), s2_lit, one);
-      }
-    }
+    this->taint_propagate_to_memory(call, 0, 1, 2, /* overwrite = */ false);
 
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
@@ -3772,6 +3898,9 @@ private:
                             Nullity::top(),
                             Lifetime::allocated(),
                             MemoryInitialValue::Unknown);
+
+      // Taint propagation from s to the copy
+      this->taint_copy_memory(lhs, s);
     }
   }
 
@@ -3807,6 +3936,9 @@ private:
                           Nullity::top(),
                           Lifetime::allocated(),
                           MemoryInitialValue::Unknown);
+
+    // Taint propagation from s to the copy
+    this->taint_copy_memory(lhs, s);
 
     if (this->_opts.test(ExecutionEngine::UpdateAllocSizeVar)) {
       // sizeof(addr) <= n

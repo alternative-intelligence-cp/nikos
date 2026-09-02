@@ -45,15 +45,13 @@
 #include <ikos/analyzer/checker/buffer_overflow.hpp>
 #include <ikos/analyzer/checker/checker.hpp>
 #include <ikos/analyzer/checker/concurrency.hpp>
-#include <ikos/analyzer/checker/taint.hpp>
-#include <ikos/analyzer/checker/uaf.hpp>
-#include <ikos/analyzer/checker/move_semantics.hpp>
 #include <ikos/analyzer/checker/dead_code.hpp>
 #include <ikos/analyzer/checker/debug.hpp>
 #include <ikos/analyzer/checker/division_by_zero.hpp>
 #include <ikos/analyzer/checker/double_free.hpp>
 #include <ikos/analyzer/checker/function_call.hpp>
 #include <ikos/analyzer/checker/memory_watch.hpp>
+#include <ikos/analyzer/checker/move_semantics.hpp>
 #include <ikos/analyzer/checker/null_dereference.hpp>
 #include <ikos/analyzer/checker/pointer_alignment.hpp>
 #include <ikos/analyzer/checker/pointer_compare.hpp>
@@ -61,6 +59,8 @@
 #include <ikos/analyzer/checker/shift_count.hpp>
 #include <ikos/analyzer/checker/signed_int_overflow.hpp>
 #include <ikos/analyzer/checker/soundness.hpp>
+#include <ikos/analyzer/checker/taint.hpp>
+#include <ikos/analyzer/checker/uaf.hpp>
 #include <ikos/analyzer/checker/uninitialized_variable.hpp>
 #include <ikos/analyzer/checker/unsigned_int_overflow.hpp>
 #include <ikos/analyzer/util/color.hpp>

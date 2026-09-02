@@ -651,12 +651,21 @@ public:
   /// \name Implement memory abstract domain methods
   /// @{
 
-  void taint_set_memory_tainted(VariableRef) {
-    // DummyDomain does not track memory cells, so we can't taint memory here.
+  void taint_set_memory_tainted(VariableRef) override {
+    // The dummy domain does not track the memory
   }
 
-  bool taint_is_memory_tainted(VariableRef) const {
-    // DummyDomain does not track memory cells.
+  void taint_set_memory_possibly_tainted(VariableRef) override {
+    // The dummy domain does not track the memory
+  }
+
+  void taint_set_memory_overwritten(VariableRef) override {
+    // The dummy domain does not track the memory
+  }
+
+  bool taint_is_memory_tainted(VariableRef) const override { return false; }
+
+  bool taint_is_memory_possibly_tainted(VariableRef) const override {
     return false;
   }
 

@@ -79,7 +79,9 @@ if __name__ == '__main__':
     t.add(Test('test-7-uaf-null-guarded.c', 'test-7-uaf-null-guarded.c', 'uaf',
                'error', line_checks=[(15, 'error')]))
 
-    # test-8: free inside loop but last pointer not freed — safe
-    t.add(Test('test-8-uaf-loop.c', 'test-8-uaf-loop.c', 'uaf', 'safe'))
+    # test-8: free inside a loop, the blocks of an allocation site are
+    # summarized, so the access after the loop is possibly a use-after-free
+    t.add(Test('test-8-uaf-loop.c', 'test-8-uaf-loop.c', 'uaf', 'unsafe',
+               line_checks=[(21, 'warning')]))
 
     t.run()

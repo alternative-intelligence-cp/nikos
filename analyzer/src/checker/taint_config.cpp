@@ -1,11 +1,22 @@
+/*******************************************************************************
+ *
+ * \file
+ * \brief Taint configuration implementation
+ *
+ * Author: Alternative Intelligence (NIKOS)
+ *
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
+ *
+ ******************************************************************************/
+
 #include <ikos/analyzer/checker/taint_config.hpp>
 
 #include <fstream>
 #include <iostream>
 
-#include <nlohmann/json.hpp>
-#include <ikos/core/exception.hpp>
 #include <ikos/analyzer/exception.hpp>
+#include <ikos/core/exception.hpp>
+#include <nlohmann/json.hpp>
 
 namespace ikos {
 namespace analyzer {
@@ -23,16 +34,16 @@ void TaintConfig::load_from_file(const std::string& filepath) {
 
   if (j.contains("sources")) {
     for (const auto& source : j["sources"]) {
-      _sources.insert(source.get<std::string>());
+      _sources.insert(source.get< std::string >());
     }
   }
 
   if (j.contains("sinks")) {
     for (const auto& sink : j["sinks"]) {
       Sink s;
-      s.name = sink["name"].get<std::string>();
-      
-      std::string type_str = sink["type"].get<std::string>();
+      s.name = sink["name"].get< std::string >();
+
+      std::string type_str = sink["type"].get< std::string >();
       if (type_str == "CommandInjection") {
         s.type = SinkType::CommandInjection;
       } else if (type_str == "PathTraversal") {
@@ -47,7 +58,7 @@ void TaintConfig::load_from_file(const std::string& filepath) {
 
       if (sink.contains("sensitive_args")) {
         for (const auto& arg : sink["sensitive_args"]) {
-          s.sensitive_args.push_back(arg.get<unsigned>());
+          s.sensitive_args.push_back(arg.get< unsigned >());
         }
       }
 
@@ -57,7 +68,7 @@ void TaintConfig::load_from_file(const std::string& filepath) {
 
   if (j.contains("sanitizers")) {
     for (const auto& sanitizer : j["sanitizers"]) {
-      _sanitizers.insert(sanitizer.get<std::string>());
+      _sanitizers.insert(sanitizer.get< std::string >());
     }
   }
 }

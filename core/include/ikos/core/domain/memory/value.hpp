@@ -51,8 +51,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <type_traits>
 
+#include <ikos/core/adt/patricia_tree/set.hpp>
 #include <ikos/core/domain/lifetime/abstract_domain.hpp>
 #include <ikos/core/domain/memory/abstract_domain.hpp>
 #include <ikos/core/domain/memory/value/cell_set.hpp>
@@ -156,18 +158,39 @@ private:
   /// \brief Underlying lifetime abstract domain
   LifetimeDomain _lifetime;
 
+  /// \brief Set of memory locations
+  using MemLocSetT = PatriciaTreeSet< MemoryLocationRef >;
+
+  /// \brief Memory locations whose content is definitely tainted
+  ///
+  /// The taint of the memory is tracked at two levels: the cells carry the
+  /// taint of the values written at known offsets, and these sets record the
+  /// memory locations written with tainted values, which is kept when cells are
+  /// forgotten (e.g, after a write at an unknown offset). A location is
+  /// definitely tainted after a strong update with a tainted value, and
+  /// possibly tainted after a weak update. The empty set is the most precise
+  /// element of these sets: the top abstract value has no tainted location.
+  MemLocSetT _must_tainted;
+
+  /// \brief Memory locations whose content is possibly tainted
+  MemLocSetT _may_tainted;
+
 private:
   /// \brief Constructor
   ValueDomain(CellFactoryRef cell_factory,
               ScalarDomain scalar,
               MemLocToCellSetT cells,
               MemLocToPointerSetT pointer_sets,
-              LifetimeDomain lifetime)
+              LifetimeDomain lifetime,
+              MemLocSetT must_tainted,
+              MemLocSetT may_tainted)
       : _cell_factory(std::move(cell_factory)),
         _scalar(std::move(scalar)),
         _cells(std::move(cells)),
         _pointer_sets(std::move(pointer_sets)),
-        _lifetime(std::move(lifetime)) {
+        _lifetime(std::move(lifetime)),
+        _must_tainted(std::move(must_tainted)),
+        _may_tainted(std::move(may_tainted)) {
     this->normalize();
   }
 
@@ -254,7 +277,8 @@ public:
 
   bool is_top() const override {
     return this->_lifetime.is_top() && this->_pointer_sets.is_top() &&
-           this->_cells.is_top() && this->_scalar.is_top();
+           this->_cells.is_top() && this->_scalar.is_top() &&
+           this->_must_tainted.empty() && this->_may_tainted.empty();
   }
 
   void set_to_bottom() override {
@@ -262,6 +286,8 @@ public:
     this->_cells.set_to_bottom();
     this->_pointer_sets.set_to_bottom();
     this->_lifetime.set_to_bottom();
+    this->_must_tainted.clear();
+    this->_may_tainted.clear();
   }
 
   void set_to_top() override {
@@ -269,6 +295,8 @@ public:
     this->_cells.set_to_top();
     this->_pointer_sets.set_to_top();
     this->_lifetime.set_to_top();
+    this->_must_tainted.clear();
+    this->_may_tainted.clear();
   }
 
   bool leq(const ValueDomain& other) const override {
@@ -280,7 +308,9 @@ public:
       return this->_scalar.leq(other._scalar) &&
              this->_cells.leq(other._cells) &&
              this->_pointer_sets.leq(other._pointer_sets) &&
-             this->_lifetime.leq(other._lifetime);
+             this->_lifetime.leq(other._lifetime) &&
+             other._must_tainted.is_subset_of(this->_must_tainted) &&
+             this->_may_tainted.is_subset_of(other._may_tainted);
     }
   }
 
@@ -293,7 +323,9 @@ public:
       return this->_scalar.equals(other._scalar) &&
              this->_cells.equals(other._cells) &&
              this->_pointer_sets.equals(other._pointer_sets) &&
-             this->_lifetime.equals(other._lifetime);
+             this->_lifetime.equals(other._lifetime) &&
+             this->_must_tainted.equals(other._must_tainted) &&
+             this->_may_tainted.equals(other._may_tainted);
     }
   }
 
@@ -309,6 +341,8 @@ public:
       this->_cells.join_with(std::move(other._cells));
       this->_pointer_sets.join_with(std::move(other._pointer_sets));
       this->_lifetime.join_with(std::move(other._lifetime));
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -323,6 +357,8 @@ public:
       this->_cells.join_with(other._cells);
       this->_pointer_sets.join_with(other._pointer_sets);
       this->_lifetime.join_with(other._lifetime);
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -338,6 +374,8 @@ public:
       this->_cells.join_loop_with(std::move(other._cells));
       this->_pointer_sets.join_loop_with(std::move(other._pointer_sets));
       this->_lifetime.join_loop_with(std::move(other._lifetime));
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -352,6 +390,8 @@ public:
       this->_cells.join_loop_with(other._cells);
       this->_pointer_sets.join_loop_with(other._pointer_sets);
       this->_lifetime.join_loop_with(other._lifetime);
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -367,6 +407,8 @@ public:
       this->_cells.join_iter_with(std::move(other._cells));
       this->_pointer_sets.join_iter_with(std::move(other._pointer_sets));
       this->_lifetime.join_iter_with(std::move(other._lifetime));
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -381,6 +423,8 @@ public:
       this->_cells.join_iter_with(other._cells);
       this->_pointer_sets.join_iter_with(other._pointer_sets);
       this->_lifetime.join_iter_with(other._lifetime);
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -395,6 +439,8 @@ public:
       this->_cells.widen_with(other._cells);
       this->_pointer_sets.widen_with(other._pointer_sets);
       this->_lifetime.widen_with(other._lifetime);
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -410,6 +456,8 @@ public:
       this->_cells.widen_with(other._cells);
       this->_pointer_sets.join_with(other._pointer_sets);
       this->_lifetime.widen_with(other._lifetime);
+      this->_must_tainted.intersect_with(other._must_tainted);
+      this->_may_tainted.join_with(other._may_tainted);
     }
   }
 
@@ -424,6 +472,8 @@ public:
       this->_cells.meet_with(other._cells);
       this->_pointer_sets.meet_with(other._pointer_sets);
       this->_lifetime.meet_with(other._lifetime);
+      this->_must_tainted.join_with(other._must_tainted);
+      this->_may_tainted.intersect_with(other._may_tainted);
     }
   }
 
@@ -438,6 +488,8 @@ public:
       this->_cells.narrow_with(other._cells);
       this->_pointer_sets.narrow_with(other._pointer_sets);
       this->_lifetime.narrow_with(other._lifetime);
+      this->_must_tainted.join_with(other._must_tainted);
+      this->_may_tainted.intersect_with(other._may_tainted);
     }
   }
 
@@ -453,6 +505,8 @@ public:
       this->_cells.narrow_with(other._cells);
       this->_pointer_sets.narrow_with(other._pointer_sets);
       this->_lifetime.narrow_with(other._lifetime);
+      this->_must_tainted.join_with(other._must_tainted);
+      this->_may_tainted.intersect_with(other._may_tainted);
     }
   }
 
@@ -466,7 +520,9 @@ public:
                          this->_scalar.join(other._scalar),
                          this->_cells.join(other._cells),
                          this->_pointer_sets.join(other._pointer_sets),
-                         this->_lifetime.join(other._lifetime));
+                         this->_lifetime.join(other._lifetime),
+                         this->_must_tainted.intersect(other._must_tainted),
+                         this->_may_tainted.join(other._may_tainted));
     }
   }
 
@@ -480,7 +536,9 @@ public:
                          this->_scalar.join_loop(other._scalar),
                          this->_cells.join_loop(other._cells),
                          this->_pointer_sets.join_loop(other._pointer_sets),
-                         this->_lifetime.join_loop(other._lifetime));
+                         this->_lifetime.join_loop(other._lifetime),
+                         this->_must_tainted.intersect(other._must_tainted),
+                         this->_may_tainted.join(other._may_tainted));
     }
   }
 
@@ -494,7 +552,9 @@ public:
                          this->_scalar.join_iter(other._scalar),
                          this->_cells.join_iter(other._cells),
                          this->_pointer_sets.join_iter(other._pointer_sets),
-                         this->_lifetime.join_iter(other._lifetime));
+                         this->_lifetime.join_iter(other._lifetime),
+                         this->_must_tainted.intersect(other._must_tainted),
+                         this->_may_tainted.join(other._may_tainted));
     }
   }
 
@@ -508,7 +568,9 @@ public:
                          this->_scalar.widening(other._scalar),
                          this->_cells.widening(other._cells),
                          this->_pointer_sets.widening(other._pointer_sets),
-                         this->_lifetime.widening(other._lifetime));
+                         this->_lifetime.widening(other._lifetime),
+                         this->_must_tainted.intersect(other._must_tainted),
+                         this->_may_tainted.join(other._may_tainted));
     }
   }
 
@@ -524,7 +586,9 @@ public:
                                                           threshold),
                          this->_cells.widening(other._cells),
                          this->_pointer_sets.join(other._pointer_sets),
-                         this->_lifetime.widening(other._lifetime));
+                         this->_lifetime.widening(other._lifetime),
+                         this->_must_tainted.intersect(other._must_tainted),
+                         this->_may_tainted.join(other._may_tainted));
     }
   }
 
@@ -538,7 +602,9 @@ public:
                          this->_scalar.meet(other._scalar),
                          this->_cells.meet(other._cells),
                          this->_pointer_sets.meet(other._pointer_sets),
-                         this->_lifetime.meet(other._lifetime));
+                         this->_lifetime.meet(other._lifetime),
+                         this->_must_tainted.join(other._must_tainted),
+                         this->_may_tainted.intersect(other._may_tainted));
     }
   }
 
@@ -552,7 +618,9 @@ public:
                          this->_scalar.narrowing(other._scalar),
                          this->_cells.narrowing(other._cells),
                          this->_pointer_sets.narrowing(other._pointer_sets),
-                         this->_lifetime.narrowing(other._lifetime));
+                         this->_lifetime.narrowing(other._lifetime),
+                         this->_must_tainted.join(other._must_tainted),
+                         this->_may_tainted.intersect(other._may_tainted));
     }
   }
 
@@ -568,7 +636,9 @@ public:
                                                            threshold),
                          this->_cells.narrowing(other._cells),
                          this->_pointer_sets.narrowing(other._pointer_sets),
-                         this->_lifetime.narrowing(other._lifetime));
+                         this->_lifetime.narrowing(other._lifetime),
+                         this->_must_tainted.join(other._must_tainted),
+                         this->_may_tainted.intersect(other._may_tainted));
     }
   }
 
@@ -1479,6 +1549,12 @@ public:
         this->_scalar.pointer_offset_to_interval_congruence(ptr);
     ikos_assert(offset_ic.sign() == Unsigned);
 
+    // Update the taint of the memory locations
+    this->taint_write(addrs,
+                      rhs,
+                      offset_ic.singleton() &&
+                          offset_ic.singleton()->is_zero());
+
     if (offset_ic.singleton()) {
       // The offset has one possible value.
       //
@@ -1647,8 +1723,74 @@ public:
 
       this->_scalar.pointer_refine(lhs.var(), pointer_set);
     }
+
+    // Taint of the memory locations
+    this->taint_read(lhs.var(), addrs);
   }
 
+private:
+  /// \brief Update the taint of the given memory locations after a write
+  ///
+  /// `at_start` is true if the write is at the beginning of the location.
+  void taint_write(const PointsToSetT& addrs,
+                   const LiteralT& rhs,
+                   bool at_start) {
+    Taint taint = rhs.is_var() ? this->_scalar.taint_to_taint(rhs.var())
+                               : Taint::untainted();
+    bool strong_update = (addrs.size() == 1);
+
+    for (MemoryLocationRef addr : addrs) {
+      if (taint.is_tainted()) {
+        this->_may_tainted.insert(addr);
+        if (strong_update) {
+          this->_must_tainted.insert(addr);
+        }
+      } else {
+        if (taint.is_top()) {
+          this->_may_tainted.insert(addr);
+        }
+        // The size of the location is unknown here, so a write cannot
+        // untaint it. A write at the beginning of a tainted location, such
+        // as `buf[0] = '\0'`, does make its content possibly tainted only
+        // (see also taint_set_memory_overwritten() for the string functions).
+        if (strong_update && at_start) {
+          this->_must_tainted.erase(addr);
+        }
+      }
+    }
+  }
+
+  /// \brief Update the taint of `lhs` after a read of the given locations
+  ///
+  /// The taint of a cell is precise: it is used when it is known. Otherwise,
+  /// the taint of the memory locations is used.
+  void taint_read(VariableRef lhs, const PointsToSetT& addrs) {
+    Taint taint = this->_scalar.taint_to_taint(lhs);
+    if (!taint.is_top()) {
+      return; // Known from the cell
+    }
+    if (addrs.is_top() || addrs.is_empty()) {
+      return;
+    }
+
+    bool all_tainted = true;
+    bool any_possibly_tainted = false;
+    for (MemoryLocationRef addr : addrs) {
+      all_tainted = all_tainted && this->_must_tainted.contains(addr);
+      any_possibly_tainted =
+          any_possibly_tainted || this->_may_tainted.contains(addr);
+    }
+
+    if (all_tainted) {
+      this->_scalar.taint_assign_tainted(lhs);
+    } else if (any_possibly_tainted) {
+      this->_scalar.taint_set(lhs, Taint::top());
+    } else {
+      this->_scalar.taint_assign_untainted(lhs);
+    }
+  }
+
+public:
   void mem_copy(VariableRef dest,
                 VariableRef src,
                 const LiteralT& size) override {
@@ -1968,7 +2110,8 @@ private:
     Signedness sign = offset.lb().sign();
     auto zero = MachineInt::zero(size.bit_width(), sign);
     auto one = MachineInt(1, size.bit_width(), sign);
-    MachineInt sz = size.sign() == sign ? size : size.cast(size.bit_width(), sign);
+    MachineInt sz =
+        size.sign() == sign ? size : size.cast(size.bit_width(), sign);
     this->mem_forget_cells(addr, add(offset, IntInterval(zero, sz - one)));
   }
 
@@ -2010,6 +2153,8 @@ public:
   void mem_forget(MemoryLocationRef addr) override {
     this->mem_forget_cells(addr);
     this->mem_forget_pointer_set(addr);
+    this->_must_tainted.erase(addr);
+    this->_may_tainted.erase(addr);
   }
 
   void mem_forget(MemoryLocationRef addr,
@@ -2279,6 +2424,10 @@ public:
       this->_pointer_sets.dump(o);
       o << ", ";
       this->_lifetime.dump(o);
+      o << ", tainted: ";
+      this->_must_tainted.dump(o);
+      o << ", possibly tainted: ";
+      this->_may_tainted.dump(o);
       o << ")";
     }
   }
@@ -2288,36 +2437,100 @@ public:
            LifetimeDomain::name();
   }
 
-  void taint_set_memory_tainted(VariableRef ptr) {
-    if (this->is_bottom_fast() || !ScalarVariableTrait::is_pointer(ptr)) {
+  /// \name Taint of the memory
+  /// @{
+
+  void taint_set_memory_tainted(VariableRef ptr) override {
+    ikos_assert(ScalarVariableTrait::is_pointer(ptr));
+
+    if (this->is_bottom_fast()) {
       return;
     }
+
     PointsToSetT addrs = this->_scalar.pointer_to_points_to(ptr);
-    if (addrs.is_empty() || addrs.is_top()) return;
+    if (addrs.is_empty() || addrs.is_top()) {
+      return;
+    }
+
     for (MemoryLocationRef addr : addrs) {
-      CellSetT cells = this->_cells.get(addr);
-      for (VariableRef cell : cells) {
-        this->_scalar.taint_assign_tainted(cell);
+      this->_may_tainted.insert(addr);
+      if (addrs.size() == 1) {
+        this->_must_tainted.insert(addr);
       }
     }
   }
 
-  bool taint_is_memory_tainted(VariableRef ptr) const {
-    if (this->is_bottom_fast() || !ScalarVariableTrait::is_pointer(ptr)) {
+  void taint_set_memory_possibly_tainted(VariableRef ptr) override {
+    ikos_assert(ScalarVariableTrait::is_pointer(ptr));
+
+    if (this->is_bottom_fast()) {
+      return;
+    }
+
+    PointsToSetT addrs = this->_scalar.pointer_to_points_to(ptr);
+    if (addrs.is_empty() || addrs.is_top()) {
+      return;
+    }
+
+    for (MemoryLocationRef addr : addrs) {
+      this->_may_tainted.insert(addr);
+    }
+  }
+
+  void taint_set_memory_overwritten(VariableRef ptr) override {
+    ikos_assert(ScalarVariableTrait::is_pointer(ptr));
+
+    if (this->is_bottom_fast()) {
+      return;
+    }
+
+    PointsToSetT addrs = this->_scalar.pointer_to_points_to(ptr);
+    if (addrs.is_empty() || addrs.is_top() || addrs.size() != 1) {
+      return;
+    }
+
+    // The beginning of the location holds untainted data, but its end might
+    // still hold tainted data: it is possibly tainted only.
+    for (MemoryLocationRef addr : addrs) {
+      this->_must_tainted.erase(addr);
+    }
+  }
+
+  bool taint_is_memory_tainted(VariableRef ptr) const override {
+    ikos_assert(ScalarVariableTrait::is_pointer(ptr));
+
+    if (this->is_bottom_fast()) {
       return false;
     }
+
     PointsToSetT addrs = this->_scalar.pointer_to_points_to(ptr);
-    if (addrs.is_empty() || addrs.is_top()) return false;
-    for (MemoryLocationRef addr : addrs) {
-      CellSetT cells = this->_cells.get(addr);
-      for (VariableRef cell : cells) {
-        if (this->_scalar.taint_is_tainted(cell)) {
-          return true;
-        }
-      }
+    if (addrs.is_empty() || addrs.is_top()) {
+      return false;
     }
-    return false;
+
+    return std::all_of(addrs.begin(), addrs.end(), [&](MemoryLocationRef addr) {
+      return this->_must_tainted.contains(addr);
+    });
   }
+
+  bool taint_is_memory_possibly_tainted(VariableRef ptr) const override {
+    ikos_assert(ScalarVariableTrait::is_pointer(ptr));
+
+    if (this->is_bottom_fast()) {
+      return false;
+    }
+
+    PointsToSetT addrs = this->_scalar.pointer_to_points_to(ptr);
+    if (addrs.is_empty() || addrs.is_top()) {
+      return false;
+    }
+
+    return std::any_of(addrs.begin(), addrs.end(), [&](MemoryLocationRef addr) {
+      return this->_may_tainted.contains(addr);
+    });
+  }
+
+  /// @}
 
 }; // end class ValueDomain
 

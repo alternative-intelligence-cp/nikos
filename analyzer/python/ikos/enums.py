@@ -189,9 +189,15 @@ class CheckKind:
         'end-taint',
     ]
 
+    SHORT_NAME_MAP = {v: k for k, v in enumerate(SHORT_NAME_LIST)}
+
     @classmethod
     def short_name(cls, v):
         return cls.SHORT_NAME_LIST[v]
+
+    @classmethod
+    def from_short_name(cls, v):
+        return cls.SHORT_NAME_MAP[v]
 
     LONG_NAME_LIST = [
         'dead code',

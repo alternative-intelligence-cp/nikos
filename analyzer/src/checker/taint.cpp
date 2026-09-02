@@ -1,8 +1,19 @@
+/*******************************************************************************
+ *
+ * \file
+ * \brief Taint checker implementation
+ *
+ * Author: Alternative Intelligence (NIKOS)
+ *
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
+ *
+ ******************************************************************************/
+
 #include <set>
 #include <string>
 
-#include <ikos/analyzer/checker/taint.hpp>
 #include <ikos/analyzer/analysis/literal.hpp>
+#include <ikos/analyzer/checker/taint.hpp>
 #include <ikos/analyzer/json/helper.hpp>
 #include <ikos/analyzer/support/cast.hpp>
 #include <ikos/analyzer/util/log.hpp>
@@ -25,8 +36,11 @@ const char* TaintChecker::description() const {
 /// taint config entries using standard library names (e.g., "printf") match
 /// the AR-mangled intrinsic names (e.g., "ar.libc.printf").
 static std::string normalize_callee_name(const std::string& name) {
-  static const char* prefixes[] = {
-      "ar.libc.", "ar.libcpp.", "ar.ikos.", "ar.intrinsic.", nullptr};
+  static const char* prefixes[] = {"ar.libc.",
+                                   "ar.libcpp.",
+                                   "ar.ikos.",
+                                   "ar.intrinsic.",
+                                   nullptr};
   for (const char** p = prefixes; *p; ++p) {
     std::size_t plen = std::strlen(*p);
     if (name.size() > plen && name.compare(0, plen, *p) == 0) {
@@ -61,9 +75,12 @@ static ar::Function* try_resolve_callee_function(ar::CallBase* call) {
     ar::BasicBlock* bb = call->parent();
     for (auto it = bb->rbegin(), et = bb->rend(); it != et; ++it) {
       ar::Statement* s = *it;
-      if (s == call) continue;
-      if (!s->has_result()) continue;
-      if (s->result() != iv) continue;
+      if (s == call)
+        continue;
+      if (!s->has_result())
+        continue;
+      if (s->result() != iv)
+        continue;
       // Found the defining statement — check if it's a Bitcast
       if (auto unary = dyn_cast< ar::UnaryOperation >(s)) {
         if (unary->op() == ar::UnaryOperation::Bitcast) {
@@ -117,7 +134,6 @@ TaintChecker::CheckResult TaintChecker::check_call(
     ar::CallBase* call,
     const value::AbstractDomain& inv,
     const TaintConfig::Sink* sink) {
-
   if (inv.is_normal_flow_bottom()) {
     if (auto msg = this->display_taint_check(Result::Unreachable, call)) {
       *msg << "\n";
@@ -126,27 +142,31 @@ TaintChecker::CheckResult TaintChecker::check_call(
   }
 
   bool is_tainted = false;
+  bool is_possibly_tainted = false;
   std::set< std::string > all_labels; // union of provenance labels
 
   for (unsigned idx : sink->sensitive_args) {
-    if (idx < call->num_arguments()) {
-      ar::Value* arg = call->argument(idx);
-      const ScalarLit& lit = this->_lit_factory.get_scalar(arg);
-
-      if (lit.is_var()) {
-        Variable* var = lit.var();
-        if (inv.normal().taint_is_tainted(var)) {
-          is_tainted = true;
-          // Collect provenance labels
-          for (const auto& lbl : inv.normal().taint_get_labels(var)) {
-            all_labels.insert(lbl);
-          }
-        } else if (inv.normal().taint_is_memory_tainted(var)) {
-          is_tainted = true;
-          // Memory-tainted (e.g., fgets buffer) — label is the memory source
-          all_labels.insert("(memory)");
-        }
+    if (idx >= call->num_arguments()) {
+      continue;
+    }
+    const Literal& lit = this->_lit_factory.get(call->argument(idx));
+    if (!lit.is_scalar() || !lit.scalar().is_var()) {
+      continue;
+    }
+    Variable* var = lit.scalar().var();
+    bool is_pointer = lit.scalar().is_pointer_var();
+    if (inv.normal().taint_is_tainted(var)) {
+      is_tainted = true;
+      for (const auto& label : inv.normal().taint_get_labels(var)) {
+        all_labels.insert(label);
       }
+    } else if (is_pointer && inv.normal().taint_is_memory_tainted(var)) {
+      is_tainted = true;
+      all_labels.insert("(memory)");
+    } else if (!inv.normal().taint_is_untainted(var) ||
+               (is_pointer &&
+                inv.normal().taint_is_memory_possibly_tainted(var))) {
+      is_possibly_tainted = true;
     }
   }
 
@@ -176,7 +196,8 @@ TaintChecker::CheckResult TaintChecker::check_call(
       provenance = " (tainted by: ";
       bool first = true;
       for (const auto& lbl : all_labels) {
-        if (!first) provenance += ", ";
+        if (!first)
+          provenance += ", ";
         provenance += lbl;
         first = false;
       }
@@ -197,6 +218,11 @@ TaintChecker::CheckResult TaintChecker::check_call(
       info.put("taint_sources", labels_json);
     }
     return {kind, Result::Error, std::move(info)};
+  } else if (is_possibly_tainted) {
+    if (auto msg = this->display_taint_check(Result::Warning, call)) {
+      *msg << ": possibly tainted value flows into sensitive sink\n";
+    }
+    return {kind, Result::Warning, {}};
   } else {
     if (auto msg = this->display_taint_check(Result::Ok, call)) {
       *msg << ": safe\n";

@@ -1,17 +1,124 @@
+/*******************************************************************************
+ *
+ * \file
+ * \brief Concurrency checker implementation
+ *
+ * Author: Alternative Intelligence (NIKOS)
+ *
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
+ *
+ ******************************************************************************/
+
+#include <algorithm>
+#include <vector>
+
 #include <ikos/analyzer/analysis/pointer/pointer.hpp>
 #include <ikos/analyzer/checker/concurrency.hpp>
 #include <ikos/analyzer/support/cast.hpp>
-#include <ikos/analyzer/analysis/memory_location.hpp>
 
 namespace ikos {
 namespace analyzer {
 
+namespace {
+
+/// \brief Maximum number of threads tracked, before giving up
+const unsigned MaxThreadCount = 64;
+
+/// \brief Return the function called by a call statement, or nullptr
+///
+/// Handles direct calls, and calls through a bitcast of a function pointer
+/// constant within the same basic block.
+ar::Function* called_function(ar::CallBase* call) {
+  ar::Value* called = call->called();
+
+  if (auto cst = dyn_cast< ar::FunctionPointerConstant >(called)) {
+    return cst->function();
+  }
+
+  if (auto iv = dyn_cast< ar::InternalVariable >(called)) {
+    ar::BasicBlock* bb = call->parent();
+    for (auto it = bb->rbegin(), et = bb->rend(); it != et; ++it) {
+      ar::Statement* s = *it;
+      if (!s->has_result() || s->result() != iv) {
+        continue;
+      }
+      if (auto unary = dyn_cast< ar::UnaryOperation >(s)) {
+        if (unary->op() == ar::UnaryOperation::Bitcast) {
+          if (auto cst =
+                  dyn_cast< ar::FunctionPointerConstant >(unary->operand())) {
+            return cst->function();
+          }
+        }
+      }
+      return nullptr;
+    }
+  }
+
+  return nullptr;
+}
+
+/// \brief Return the function designated by the given value, or nullptr
+ar::Function* function_of(ar::Value* value) {
+  if (auto cst = dyn_cast< ar::FunctionPointerConstant >(value)) {
+    return cst->function();
+  }
+  return nullptr;
+}
+
+/// \brief Return true if the given mangled name is a constructor or a
+/// destructor of std::lock_guard or std::unique_lock
+bool is_guard_method(const std::string& name, bool constructor) {
+  for (const char* guard : {"_ZNSt10lock_guardI", "_ZNSt11unique_lockI"}) {
+    std::string prefix = guard;
+    if (name.compare(0, prefix.size(), prefix) != 0) {
+      continue;
+    }
+    // The template arguments end with 'E' (they may contain nested names,
+    // e.g, "N2ns5MutexE"), then come the constructor "C1" or "C2", or the
+    // destructor "D1" or "D2", and the 'E' closing the nested name.
+    std::string suffix = name.substr(prefix.size());
+    if (constructor) {
+      return suffix.find("EC1E") != std::string::npos ||
+             suffix.find("EC2E") != std::string::npos;
+    } else {
+      for (const char* dtor : {"ED1Ev", "ED2Ev"}) {
+        std::string s = dtor;
+        if (suffix.size() >= s.size() &&
+            suffix.compare(suffix.size() - s.size(), s.size(), s) == 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+} // end anonymous namespace
+
+void ConcurrencyChecker::State::join_with(const State& other) {
+  this->locks.join_with(other.locks); // intersection
+  if (!this->threads || !other.threads) {
+    this->threads = boost::none;
+  } else {
+    this->threads = std::max(*this->threads, *other.threads);
+  }
+}
+
+bool ConcurrencyChecker::State::equals(const State& other) const {
+  return this->locks.equals(other.locks) && this->threads == other.threads;
+}
+
 ConcurrencyChecker::ConcurrencyChecker(Context& ctx) : Checker(ctx) {
-  // Run an intraprocedural lockset analysis for each function
-  for (auto it = _ctx.bundle->function_begin(), et = _ctx.bundle->function_end(); it != et; ++it) {
+  this->collect_functions();
+
+  for (auto it = _ctx.bundle->function_begin(),
+            et = _ctx.bundle->function_end();
+       it != et;
+       ++it) {
     ar::Function* fun = *it;
     if (fun->is_definition()) {
-      analyze_function(fun);
+      this->analyze_function(fun);
     }
   }
 }
@@ -24,12 +131,132 @@ const char* ConcurrencyChecker::description() const {
   return "Concurrency checker";
 }
 
+ConcurrencyChecker::Operation ConcurrencyChecker::classify(
+    ar::CallBase* call, ar::Value*& mutex, ar::Function*& start_routine) const {
+  mutex = nullptr;
+  start_routine = nullptr;
+
+  if (auto intrinsic = dyn_cast< ar::IntrinsicCall >(call)) {
+    switch (intrinsic->intrinsic_id()) {
+      case ar::Intrinsic::LibcPthreadMutexLock: {
+        mutex = call->argument(0);
+        return Operation::Lock;
+      }
+      case ar::Intrinsic::LibcPthreadMutexUnlock: {
+        mutex = call->argument(0);
+        return Operation::Unlock;
+      }
+      case ar::Intrinsic::LibcPthreadCreate: {
+        // pthread_create(thread, attr, start_routine, arg)
+        if (call->num_arguments() >= 3) {
+          start_routine = function_of(call->argument(2));
+        }
+        return Operation::Create;
+      }
+      case ar::Intrinsic::LibcPthreadJoin: {
+        return Operation::Join;
+      }
+      default: {
+        return Operation::None;
+      }
+    }
+  }
+
+  ar::Function* fun = called_function(call);
+  if (fun == nullptr || call->num_arguments() == 0) {
+    return Operation::None;
+  }
+  const std::string& name = fun->name();
+
+  if (name == "_ZNSt5mutex4lockEv" || is_guard_method(name, true)) {
+    // std::mutex::lock(), or the constructor of a lock guard: the mutex or
+    // the guard object identifies the lock
+    mutex = call->argument(0);
+    return Operation::Lock;
+  } else if (name == "_ZNSt5mutex6unlockEv" || is_guard_method(name, false)) {
+    mutex = call->argument(0);
+    return Operation::Unlock;
+  } else if (name == "__ikos_pthread_create_wrapper") {
+    // Inserted by ikos-pp for std::thread, see ModelStdThreadPass
+    start_routine = function_of(call->argument(0));
+    return Operation::Create;
+  } else if (name == "_ZNSt6thread4joinEv") {
+    return Operation::Join;
+  }
+
+  return Operation::None;
+}
+
+boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
+    points_to(ar::Value* pointer) const {
+  if (auto gv = dyn_cast< ar::GlobalVariable >(pointer)) {
+    return PointsToSet{_ctx.mem_factory->get_global(gv)};
+  } else if (auto lv = dyn_cast< ar::LocalVariable >(pointer)) {
+    return PointsToSet{_ctx.mem_factory->get_local(lv)};
+  } else if (auto iv = dyn_cast< ar::InternalVariable >(pointer)) {
+    if (_ctx.pointer == nullptr) {
+      return boost::none;
+    }
+    PointsToSet pts = _ctx.pointer->results()
+                          .get(_ctx.var_factory->get_internal(iv))
+                          .points_to();
+    if (pts.is_top() || pts.is_bottom()) {
+      return boost::none;
+    }
+    return pts;
+  } else {
+    return boost::none;
+  }
+}
+
+void ConcurrencyChecker::collect_functions() {
+  for (auto it = _ctx.bundle->function_begin(),
+            et = _ctx.bundle->function_end();
+       it != et;
+       ++it) {
+    ar::Function* fun = *it;
+    if (!fun->is_definition()) {
+      continue;
+    }
+
+    for (ar::BasicBlock* bb : *fun->body()) {
+      for (ar::Statement* stmt : *bb) {
+        auto call = dyn_cast< ar::CallBase >(stmt);
+        if (call == nullptr) {
+          continue;
+        }
+
+        ar::Value* mutex = nullptr;
+        ar::Function* start_routine = nullptr;
+        Operation op = this->classify(call, mutex, start_routine);
+
+        if (op == Operation::Lock || op == Operation::Unlock) {
+          this->_uses_mutexes.insert(fun);
+        } else if (ar::Function* callee = called_function(call)) {
+          // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
+          if (callee->name().compare(0, 14, "pthread_mutex_") == 0) {
+            this->_uses_mutexes.insert(fun);
+          }
+        }
+      }
+    }
+  }
+}
+
 void ConcurrencyChecker::analyze_function(ar::Function* fun) {
-  if (!fun->body()->has_entry_block()) {
+  ar::Code* body = fun->body();
+  if (!body->has_entry_block()) {
     return;
   }
 
-  boost::container::flat_map< ar::BasicBlock*, Lockset > bb_in;
+  // Initial state: no lock held; no thread running in main, an unknown number
+  // of threads elsewhere (thread start routines and functions called from an
+  // unknown context)
+  State initial;
+  initial.locks = Lockset::top();
+  initial.threads = (fun->name() == "main") ? ThreadCount(0) : boost::none;
+
+  boost::container::flat_map< ar::BasicBlock*, State > bb_in;
   std::vector< ar::BasicBlock* > worklist;
   boost::container::flat_set< ar::BasicBlock* > in_worklist;
 
@@ -39,61 +266,72 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
     }
   };
 
-  bb_in.emplace(fun->body()->entry_block(), Lockset::top());
-  push(fun->body()->entry_block());
+  bb_in.emplace(body->entry_block(), initial);
+  push(body->entry_block());
 
   while (!worklist.empty()) {
     ar::BasicBlock* bb = worklist.back();
     worklist.pop_back();
     in_worklist.erase(bb);
 
-    Lockset current = bb_in.at(bb);
+    State current = bb_in.at(bb);
 
     for (ar::Statement* stmt : *bb) {
-      auto lockset_it = _stmt_locksets.find(stmt);
-      if (lockset_it != _stmt_locksets.end()) {
-        lockset_it->second = current;
-      } else {
-        _stmt_locksets.emplace(stmt, current);
+      this->_states[stmt] = current;
+
+      auto call = dyn_cast< ar::CallBase >(stmt);
+      if (call == nullptr) {
+        continue;
       }
 
-      if (auto call = dyn_cast< ar::IntrinsicCall >(stmt)) {
-        if (call->intrinsic_id() == ar::Intrinsic::LibcPthreadMutexLock) {
-          if (auto gv = dyn_cast< ar::GlobalVariable >(call->argument(0))) {
-            current.add(_ctx.mem_factory->get_global(gv));
-          } else if (auto ptr = dyn_cast< ar::InternalVariable >(call->argument(0))) {
-            const core::PointsToSet< MemoryLocation* >& pts = _ctx.pointer->results().get(_ctx.var_factory->get_internal(ptr)).points_to();
-            for (MemoryLocation* mem : pts) {
-              current.add(mem);
+      ar::Value* mutex = nullptr;
+      ar::Function* start_routine = nullptr;
+      switch (this->classify(call, mutex, start_routine)) {
+        case Operation::Lock: {
+          // Only a mutex known precisely is definitely held
+          auto pts = this->points_to(mutex);
+          if (pts && pts->size() == 1) {
+            current.locks.add(*pts->begin());
+          }
+        } break;
+        case Operation::Unlock: {
+          // Release every possible mutex
+          if (auto pts = this->points_to(mutex)) {
+            for (MemoryLocation* mem : *pts) {
+              current.locks.remove(mem);
             }
           }
-        } else if (call->intrinsic_id() == ar::Intrinsic::LibcPthreadMutexUnlock) {
-          if (auto gv = dyn_cast< ar::GlobalVariable >(call->argument(0))) {
-            current.remove(_ctx.mem_factory->get_global(gv));
-          } else if (auto ptr = dyn_cast< ar::InternalVariable >(call->argument(0))) {
-            const core::PointsToSet< MemoryLocation* >& pts = _ctx.pointer->results().get(_ctx.var_factory->get_internal(ptr)).points_to();
-            for (MemoryLocation* mem : pts) {
-              current.remove(mem);
-            }
+        } break;
+        case Operation::Create: {
+          if (current.threads && *current.threads < MaxThreadCount) {
+            current.threads = *current.threads + 1;
+          } else {
+            current.threads = boost::none;
           }
-        }
+        } break;
+        case Operation::Join: {
+          if (current.threads && *current.threads > 0) {
+            current.threads = *current.threads - 1;
+          }
+        } break;
+        case Operation::None: {
+        } break;
       }
     }
 
-    // Propagate to successors
-    for (auto it = bb->successor_begin(), et = bb->successor_end(); it != et; ++it) {
+    // Propagate to the successors
+    for (auto it = bb->successor_begin(), et = bb->successor_end(); it != et;
+         ++it) {
       ar::BasicBlock* succ = *it;
       auto in_it = bb_in.find(succ);
       if (in_it == bb_in.end()) {
         bb_in.emplace(succ, current);
         push(succ);
       } else {
-        Lockset old_in = in_it->second;
-        Lockset new_in = old_in;
-        new_in.join_with(current); // Join is intersection!
-
-        if (!new_in.equals(old_in)) {
-          in_it->second = new_in;
+        State joined = in_it->second;
+        joined.join_with(current);
+        if (!joined.equals(in_it->second)) {
+          in_it->second = joined;
           push(succ);
         }
       }
@@ -109,104 +347,113 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
   }
 
   if (auto load = dyn_cast< ar::Load >(stmt)) {
-    check_memory_access(stmt, load->operand(), inv, call_context, false);
+    this->check_memory_access(stmt, load->operand(), false, call_context);
   } else if (auto store = dyn_cast< ar::Store >(stmt)) {
-    check_memory_access(stmt, store->pointer(), inv, call_context, true);
-  } else if (auto call = dyn_cast< ar::IntrinsicCall >(stmt)) {
-    if (call->intrinsic_id() == ar::Intrinsic::LibcPthreadMutexLock) {
-      // Deadlock check
-      auto it = _stmt_locksets.find(stmt);
-      if (it != _stmt_locksets.end() && !it->second.is_bottom()) {
-        bool deadlock = false;
-        if (auto gv = dyn_cast< ar::GlobalVariable >(call->argument(0))) {
-          if (it->second.contains(_ctx.mem_factory->get_global(gv))) {
-            deadlock = true;
-          }
-        } else if (auto ptr = dyn_cast< ar::InternalVariable >(call->argument(0))) {
-          const core::PointsToSet< MemoryLocation* >& pts = _ctx.pointer->results().get(_ctx.var_factory->get_internal(ptr)).points_to();
-          for (MemoryLocation* mem : pts) {
-            if (it->second.contains(mem)) {
-              deadlock = true;
-              break;
-            }
-          }
-        }
-
-        if (deadlock) {
-          _checks.insert(CheckKind::Deadlock,
-                         CheckerName::Concurrency,
-                         Result::Error,
-                         stmt,
-                         call_context,
-                         {call->argument(0)});
-          return;
-        }
-      }
-
-      _checks.insert(CheckKind::Deadlock,
-                     CheckerName::Concurrency,
-                     Result::Ok,
-                     stmt,
-                     call_context,
-                     {call->argument(0)});
-    } else if (call->intrinsic_id() == ar::Intrinsic::LibcPthreadCreate ||
-               call->intrinsic_id() == ar::Intrinsic::LibcPthreadJoin) {
-      // Thread creation / join: emit an OK record so callers can enumerate
-      // thread spawn / sync points from the database.
-      _checks.insert(CheckKind::DataRace,
-                     CheckerName::Concurrency,
-                     Result::Ok,
-                     stmt,
-                     call_context);
+    this->check_memory_access(stmt, store->pointer(), true, call_context);
+  } else if (auto call = dyn_cast< ar::CallBase >(stmt)) {
+    ar::Value* mutex = nullptr;
+    ar::Function* start_routine = nullptr;
+    if (this->classify(call, mutex, start_routine) == Operation::Lock) {
+      this->check_lock(call, mutex, call_context);
     }
   }
 }
 
 void ConcurrencyChecker::check_memory_access(ar::Statement* stmt,
                                              ar::Value* pointer,
-                                             const value::AbstractDomain& /*inv*/,
-                                             CallContext* call_context,
-                                             bool /*is_write*/) {
-  auto it = _stmt_locksets.find(stmt);
-  if (it == _stmt_locksets.end() || it->second.is_bottom()) {
+                                             bool is_write,
+                                             CallContext* call_context) {
+  auto state_it = this->_states.find(stmt);
+  if (state_it == this->_states.end()) {
     return;
   }
-  const Lockset& lockset = it->second;
+  const State& state = state_it->second;
 
-  core::PointsToSet< MemoryLocation* > pts = core::PointsToSet< MemoryLocation* >::empty();
-  if (auto gv = dyn_cast< ar::GlobalVariable >(pointer)) {
-    pts = core::PointsToSet< MemoryLocation* >{_ctx.mem_factory->get_global(gv)};
-  } else if (auto ptr = dyn_cast< ar::InternalVariable >(pointer)) {
-    pts = _ctx.pointer->results().get(_ctx.var_factory->get_internal(ptr)).points_to();
-  } else {
+  auto pts = this->points_to(pointer);
+  if (!pts) {
+    return; // Unknown memory access, reported by the buffer overflow checker
+  }
+
+  bool shared = std::any_of(pts->begin(), pts->end(), [](MemoryLocation* mem) {
+    return isa< GlobalMemoryLocation >(mem) ||
+           isa< DynAllocMemoryLocation >(mem);
+  });
+  if (!shared) {
     return;
   }
-  bool accesses_shared = false;
-  for (MemoryLocation* mem : pts) {
-    if (isa< GlobalMemoryLocation >(mem) ||
-        isa< DynAllocMemoryLocation >(mem)) {
-      accesses_shared = true;
-      break;
-    }
-  }
 
-  if (accesses_shared) {
-    if (lockset.empty()) {
-      _checks.insert(CheckKind::DataRace,
-                     CheckerName::Concurrency,
-                     Result::Warning,
-                     stmt,
-                     call_context,
-                     {pointer});
+  // Threads may be running (or the function is called from an unknown
+  // context), or the function uses mutexes and the access is a write
+  ar::Function* fun = stmt->parent()->code()->function_or_null();
+  bool concurrent = !state.threads || *state.threads > 0;
+  bool suspicious = concurrent || (is_write && fun != nullptr &&
+                                   this->_uses_mutexes.count(fun) != 0);
+
+  Result result =
+      (suspicious && state.locks.empty()) ? Result::Warning : Result::Ok;
+
+  if (auto msg = this->display_check(result, stmt)) {
+    *msg << "check_data_race(" << (is_write ? "write" : "read") << " through ";
+    pointer->dump(msg->stream());
+    if (result == Result::Ok) {
+      *msg << "): protected or sequential access\n";
     } else {
-      _checks.insert(CheckKind::DataRace,
-                     CheckerName::Concurrency,
-                     Result::Ok,
-                     stmt,
-                     call_context,
-                     {pointer});
+      *msg << "): unprotected access to shared memory\n";
     }
   }
+
+  this->_checks.insert(CheckKind::DataRace,
+                       CheckerName::Concurrency,
+                       result,
+                       stmt,
+                       call_context,
+                       {pointer});
+}
+
+void ConcurrencyChecker::check_lock(ar::CallBase* call,
+                                    ar::Value* mutex,
+                                    CallContext* call_context) {
+  auto state_it = this->_states.find(call);
+  if (state_it == this->_states.end() || state_it->second.locks.is_bottom()) {
+    return;
+  }
+  const Lockset& locks = state_it->second.locks;
+
+  Result result = Result::Ok;
+  if (auto pts = this->points_to(mutex)) {
+    bool all_held =
+        std::all_of(pts->begin(), pts->end(), [&](MemoryLocation* mem) {
+          return locks.contains(mem);
+        });
+    bool any_held =
+        std::any_of(pts->begin(), pts->end(), [&](MemoryLocation* mem) {
+          return locks.contains(mem);
+        });
+    if (all_held) {
+      result = Result::Error;
+    } else if (any_held) {
+      result = Result::Warning;
+    }
+  }
+
+  if (auto msg = this->display_check(result, call)) {
+    *msg << "check_deadlock(";
+    mutex->dump(msg->stream());
+    if (result == Result::Ok) {
+      *msg << "): mutex is not held\n";
+    } else if (result == Result::Warning) {
+      *msg << "): mutex might be already held\n";
+    } else {
+      *msg << "): mutex is already held\n";
+    }
+  }
+
+  this->_checks.insert(CheckKind::Deadlock,
+                       CheckerName::Concurrency,
+                       result,
+                       call,
+                       call_context,
+                       {mutex});
 }
 
 } // end namespace analyzer

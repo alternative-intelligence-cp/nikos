@@ -1363,6 +1363,11 @@ boost::optional< MachineInt > BufferOverflowChecker::is_array_access(
                           this->_size_type->bit_width(),
                           this->_size_type->sign());
 
+  // Zero-sized types (e.g, empty structures) cannot be array elements
+  if (element_size.is_zero()) {
+    return boost::none;
+  }
+
   // Offset is a multiple of the element size
   if (!is_multiple(offset_intv, element_size)) {
     return boost::none;

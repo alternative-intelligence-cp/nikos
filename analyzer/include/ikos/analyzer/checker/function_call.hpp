@@ -96,7 +96,7 @@ private:
 
   /// \brief Dispay a function call check, if requested
   std::optional< LogMessage > display_call_check(Result result,
-                                                  ar::CallBase* call) const;
+                                                 ar::CallBase* call) const;
 
 }; // end class FunctionCallChecker
 

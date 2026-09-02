@@ -1,8 +1,10 @@
 #include <stdlib.h>
 
-/* test-8-uaf-loop.c — free inside a loop, access after the loop.
-   The freed iteration's memory is accessed after the loop exits.
-   Expected: at minimum unsafe (warning or error depending on loop analysis). */
+/* test-8-uaf-loop.c: free inside a loop, access after the loop.
+   Every iteration allocates from the same allocation site, and the block of
+   the second iteration is freed. The analysis summarizes the blocks of an
+   allocation site, so the access after the loop is possibly a use-after-free.
+   Expected: unsafe (warning at line 21). */
 
 int main() {
   int* p = NULL;
@@ -14,7 +16,7 @@ int main() {
       free(p);  /* freed on iteration i==1 */
     }
   }
-  /* After the loop, p points to the last malloc (i==2, not freed).
-     So this is actually safe for the last iteration. Expected: safe. */
+  /* p points to the block of the last iteration, which was not freed, but the
+     analysis cannot distinguish it from the freed block. */
   return *p;
 }

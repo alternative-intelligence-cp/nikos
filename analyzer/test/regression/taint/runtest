@@ -80,15 +80,32 @@ if __name__ == '__main__':
     # --- New 2.3.0 source expansion and sanitizer tests ---
     t.add(Test('recv_source.c',
                'recv_source.c (recv()-\u003esystem, network source)',
-               'taint', 'error', expected='safe'))
+               'taint', 'error'))
     t.add(Test('fgets_source.c',
                'fgets_source.c (fgets()-\u003efopen, stdin source)',
-               'taint', 'error', expected='safe'))
+               'taint', 'error'))
     t.add(Test('realpath_sanitizer.c',
                'realpath_sanitizer.c (fgets-\u003erealpath-\u003efopen, safe)',
                'taint', 'safe'))
     t.add(Test('snprintf_sink.c',
                'snprintf_sink.c (getenv-\u003esnprintf-\u003esystem, not sanitized)',
                'taint', 'error'))
+
+    # --- 2.4.0 taint propagation tests ---
+    t.add(Test('unknown_call_propagation.c',
+               'unknown_call_propagation.c (fgets->unknown function->system)',
+               'taint', 'error',
+               line_checks=[(13, 'error')]))
+    t.add(Test('memcpy_propagation.c',
+               'memcpy_propagation.c (fgets->memcpy/strdup->system)',
+               'taint', 'error',
+               line_checks=[(13, 'error'), (17, 'error')]))
+    t.add(Test('overwrite_untaints.c',
+               'overwrite_untaints.c (fgets->strcpy(literal)->system, warning)',
+               'taint', 'unsafe',
+               line_checks=[(13, 'warning')]))
+    t.add(Test('literal_arguments.c',
+               'literal_arguments.c (literals passed to sources and unknown functions, safe)',
+               'taint', 'safe'))
 
     t.run()

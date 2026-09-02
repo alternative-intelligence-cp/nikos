@@ -45,8 +45,8 @@
 #include <ikos/core/domain/memory/partitioning.hpp>
 #include <ikos/core/domain/memory/value.hpp>
 #include <ikos/core/domain/nullity/separate_domain.hpp>
-#include <ikos/core/domain/taint/separate_domain.hpp>
 #include <ikos/core/domain/scalar/composite.hpp>
+#include <ikos/core/domain/taint/separate_domain.hpp>
 #include <ikos/core/domain/uninitialized/separate_domain.hpp>
 
 #include <ikos/analyzer/analysis/value/abstract_domain.hpp>

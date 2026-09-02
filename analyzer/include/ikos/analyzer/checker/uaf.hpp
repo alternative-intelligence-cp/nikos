@@ -3,9 +3,9 @@
  * \file
  * \brief Use-after-free checker
  *
- * Author: NIKOS Development Team
+ * Author: Alternative Intelligence (NIKOS)
  *
- * Contact: ikos@lists.nasa.gov
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
  *
  * Notices:
  *
@@ -43,6 +43,8 @@
 
 #pragma once
 
+#include <boost/optional.hpp>
+
 #include <ikos/analyzer/checker/checker.hpp>
 
 namespace ikos {
@@ -50,14 +52,15 @@ namespace analyzer {
 
 /// \brief Use-after-free checker
 ///
-/// This checker is a dedicated, focused analysis for use-after-free and
-/// use-after-return bugs. Unlike the buffer overflow checker (boa), which
-/// detects UAF as a side-effect of bounds checking, this checker is invoked
-/// as `-a uaf` and only emits UAF/UAR findings.
+/// This checker reports loads and stores through a pointer on a memory block
+/// that was deallocated: a heap block released by free() or delete
+/// (use-after-free), or a local variable of a function that returned
+/// (use-after-return). It relies on the lifetime information of the value
+/// analysis, which the buffer overflow checker also uses: this checker only
+/// reports these two kinds of defects, so that they can be enabled alone.
 ///
-/// It checks every memory read (Load) and memory write (Store) statement
-/// to see whether any dynamically allocated or stack-allocated memory
-/// location in the pointer's points-to set has been deallocated.
+/// Memory accesses performed by library functions (memcpy, strlen, ...) are
+/// checked by the buffer overflow checker.
 class UafChecker final : public Checker {
 private:
   using PointsToSet = core::PointsToSet< MemoryLocation* >;
@@ -82,7 +85,6 @@ private:
   struct CheckResult {
     CheckKind kind;
     Result result;
-    ar::Value* operand; ///< The pointer operand being checked
     JsonDict info;
   };
 
@@ -92,10 +94,13 @@ private:
   /// \param pointer The pointer value being dereferenced
   /// \param is_write True if this is a store, false for a load
   /// \param inv    Abstract domain state at this point
-  CheckResult check_mem_access(ar::Statement* stmt,
-                               ar::Value* pointer,
-                               bool is_write,
-                               const value::AbstractDomain& inv);
+  ///
+  /// Returns none if the access is not relevant for this checker.
+  boost::optional< CheckResult > check_mem_access(
+      ar::Statement* stmt,
+      ar::Value* pointer,
+      bool is_write,
+      const value::AbstractDomain& inv);
 
   /// \brief Check whether accessing the given memory location is valid
   ///

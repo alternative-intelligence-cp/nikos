@@ -1055,15 +1055,25 @@ int main(int argc, char** argv) {
     // Fixpoint parameters
     analyzer::FixpointParameters fixpoint_parameters(opts);
 
+    // Taint configuration, required by the taint analysis
     analyzer::TaintConfig taint_config;
+    bool taint_analysis =
+        std::find(Analyses.begin(),
+                  Analyses.end(),
+                  analyzer::CheckerName::Taint) != Analyses.end();
     if (!TaintConfigFile.empty()) {
       try {
         taint_config.load_from_file(TaintConfigFile);
-        analyzer::log::info("Loaded taint config from '" + TaintConfigFile + "'");
       } catch (const std::exception& e) {
-        analyzer::log::warning("Failed to load taint config '" +
-                               TaintConfigFile + "': " + e.what());
+        llvm::errs() << progname << ": " << TaintConfigFile
+                     << ": error: " << e.what() << "\n";
+        return 8;
       }
+    } else if (taint_analysis) {
+      llvm::errs() << progname
+                   << ": error: the taint analysis requires a configuration, "
+                      "see -taint-config\n";
+      return 8;
     }
 
     // Analysis context
@@ -1076,7 +1086,9 @@ int main(int argc, char** argv) {
                           lit_factory,
                           call_context_factory,
                           fixpoint_parameters);
-    ctx.taint_config = &taint_config;
+    if (!TaintConfigFile.empty()) {
+      ctx.taint_config = &taint_config;
+    }
 
     // Run a liveness analysis
     //
@@ -1112,9 +1124,13 @@ int main(int argc, char** argv) {
     //
     // The goal here is to get all function pointers so that we can analyse
     // precisely indirect calls in the following analyses
-    bool run_pointer_analysis = (Procedural == analyzer::Procedural::Intraprocedural ||
-                                 std::find(opts.analyses.begin(), opts.analyses.end(), analyzer::CheckerName::Concurrency) != opts.analyses.end()) &&
-                                !NoPointer;
+    bool run_pointer_analysis =
+        (Procedural == analyzer::Procedural::Intraprocedural ||
+         std::find(opts.analyses.begin(),
+                   opts.analyses.end(),
+                   analyzer::CheckerName::Concurrency) !=
+             opts.analyses.end()) &&
+        !NoPointer;
 
     analyzer::FunctionPointerAnalysis function_pointer(ctx);
     if (run_pointer_analysis) {

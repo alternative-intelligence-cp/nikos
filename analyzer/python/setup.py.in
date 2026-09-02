@@ -51,13 +51,12 @@ setup(name='ikos',
       package_dir={'ikos': '@CMAKE_CURRENT_SOURCE_DIR@/python/ikos',
                    'ikos.settings': '@CMAKE_CURRENT_BINARY_DIR@/python/ikos/settings'},
       packages=['ikos', 'ikos.settings'],
-      install_requires=[
-          'fastapi',
-          'uvicorn'
-      ],
+      extras_require={
+          'serve': ['fastapi', 'uvicorn'],
+      },
       entry_points={
           'console_scripts': [
-              'nikos-bridge=ikos.bridge:main',
               'ikos-serve=ikos.serve:main',
+              'nikos-bridge=ikos.bridge:main',
           ],
       })

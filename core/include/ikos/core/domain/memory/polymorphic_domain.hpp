@@ -697,7 +697,10 @@ private:
     virtual void mem_uninitialize_reachable(VariableRef p) = 0;
 
     virtual void taint_set_memory_tainted(VariableRef p) = 0;
+    virtual void taint_set_memory_possibly_tainted(VariableRef p) = 0;
+    virtual void taint_set_memory_overwritten(VariableRef p) = 0;
     virtual bool taint_is_memory_tainted(VariableRef p) const = 0;
+    virtual bool taint_is_memory_possibly_tainted(VariableRef p) const = 0;
 
     /// @}
     /// \name Lifetime abstract domain methods
@@ -1465,8 +1468,20 @@ private:
       this->_inv.taint_set_memory_tainted(p);
     }
 
+    void taint_set_memory_possibly_tainted(VariableRef p) override {
+      this->_inv.taint_set_memory_possibly_tainted(p);
+    }
+
+    void taint_set_memory_overwritten(VariableRef p) override {
+      this->_inv.taint_set_memory_overwritten(p);
+    }
+
     bool taint_is_memory_tainted(VariableRef p) const override {
       return this->_inv.taint_is_memory_tainted(p);
+    }
+
+    bool taint_is_memory_possibly_tainted(VariableRef p) const override {
+      return this->_inv.taint_is_memory_possibly_tainted(p);
     }
 
     /// @}
@@ -2168,8 +2183,20 @@ public:
     this->_ptr->taint_set_memory_tainted(p);
   }
 
+  void taint_set_memory_possibly_tainted(VariableRef p) override {
+    this->_ptr->taint_set_memory_possibly_tainted(p);
+  }
+
+  void taint_set_memory_overwritten(VariableRef p) override {
+    this->_ptr->taint_set_memory_overwritten(p);
+  }
+
   bool taint_is_memory_tainted(VariableRef p) const override {
     return this->_ptr->taint_is_memory_tainted(p);
+  }
+
+  bool taint_is_memory_possibly_tainted(VariableRef p) const override {
+    return this->_ptr->taint_is_memory_possibly_tainted(p);
   }
 
   /// @}

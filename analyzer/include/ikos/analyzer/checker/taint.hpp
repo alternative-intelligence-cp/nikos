@@ -1,3 +1,14 @@
+/*******************************************************************************
+ *
+ * \file
+ * \brief Taint checker
+ *
+ * Author: Alternative Intelligence (NIKOS)
+ *
+ * Contact: https://github.com/alternative-intelligence-cp/nikos
+ *
+ ******************************************************************************/
+
 #pragma once
 
 #include <ikos/analyzer/checker/checker.hpp>
@@ -37,8 +48,8 @@ private:
                          const TaintConfig::Sink* sink);
 
   /// \brief Display the check for the given call, if requested
-  std::optional< LogMessage > display_taint_check(
-      Result result, ar::CallBase* stmt) const;
+  std::optional< LogMessage > display_taint_check(Result result,
+                                                  ar::CallBase* stmt) const;
 
 }; // end class TaintChecker
 

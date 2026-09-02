@@ -828,27 +828,29 @@ def ikos_analyzer(db_path, pp_path, opt):
     if opt.argc is not None:
         cmd.append('-argc=%d' % opt.argc)
 
-    # taint config: explicit path > profile > auto-default
-    if opt.taint_config:
-        cmd.append('-taint-config=%s' % opt.taint_config)
-    elif opt.taint_profile:
-        profile_path = os.path.join(settings.SHARE_DIR, 'profiles',
-                                    '%s.json' % opt.taint_profile)
-        if os.path.isfile(profile_path):
-            cmd.append('-taint-config=%s' % profile_path)
-        else:
+    # taint configuration: explicit path, profile, or default configuration
+    if 'taint' not in opt.analyses:
+        if opt.taint_config or opt.taint_profile:
             sys.stderr.write(
-                'warning: taint profile %r not found at %s, '
-                'falling back to default config\n'
-                % (opt.taint_profile, profile_path))
-            default_taint_config = os.path.join(settings.SHARE_DIR,
-                                                'taint_config.json')
-            if os.path.isfile(default_taint_config):
-                cmd.append('-taint-config=%s' % default_taint_config)
+                'warning: --taint-config and --taint-profile are ignored '
+                'because the taint analysis is not enabled (use -a taint)\n')
     else:
         default_taint_config = os.path.join(settings.SHARE_DIR,
                                             'taint_config.json')
-        if os.path.isfile(default_taint_config):
+        if opt.taint_config:
+            cmd.append('-taint-config=%s' % opt.taint_config)
+        elif opt.taint_profile:
+            profile_path = os.path.join(settings.SHARE_DIR, 'profiles',
+                                        '%s.json' % opt.taint_profile)
+            if os.path.isfile(profile_path):
+                cmd.append('-taint-config=%s' % profile_path)
+            else:
+                sys.stderr.write(
+                    'warning: taint profile %r not found at %s, '
+                    'using the default configuration\n'
+                    % (opt.taint_profile, profile_path))
+                cmd.append('-taint-config=%s' % default_taint_config)
+        else:
             cmd.append('-taint-config=%s' % default_taint_config)
 
     # import options

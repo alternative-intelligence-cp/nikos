@@ -167,10 +167,12 @@ enum class CheckKind {
   /// \brief Check for use of heap memory after it was freed
   UseAfterFree,
 
-  /// \brief Check for use of stack memory after the containing function returned
+  /// \brief Check for use of stack memory after the containing function
+  /// returned
   UseAfterReturn,
 
-  /// \brief Check for use of a moved-from object (e.g. std::unique_ptr after std::move)
+  /// \brief Check for use of a moved-from object (e.g. std::unique_ptr after
+  /// std::move)
   UseAfterMove,
 
   _EndUaf,

@@ -978,9 +978,9 @@ def scan_main(argv):
                    '--color=%s' % opt.color,
                    '--log=%s' % opt.log_level]
 
-            # taint analysis
+            # taint analysis, in addition to the default analyses
             if opt.taint:
-                cmd.append('-a=taint')
+                cmd.append('-a=%s' % ','.join(args.default_analyses + ('taint',)))
                 if opt.taint_config:
                     cmd.append('--taint-config=%s' % opt.taint_config)
                 elif opt.taint_profile:

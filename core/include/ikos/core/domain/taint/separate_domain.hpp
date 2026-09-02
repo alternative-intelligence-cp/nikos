@@ -1,7 +1,7 @@
 #pragma once
 
-#include <ikos/core/domain/taint/abstract_domain.hpp>
 #include <ikos/core/domain/separate_domain.hpp>
+#include <ikos/core/domain/taint/abstract_domain.hpp>
 
 namespace ikos {
 namespace core {
@@ -105,19 +105,19 @@ public:
   }
 
   void apply(VariableRef x, VariableRef y, VariableRef z) override {
-    if (this->is_bottom()) return;
-    Taint yt = this->_inv.get(y);
-    Taint zt = this->_inv.get(z);
-    
+    if (this->is_bottom()) {
+      return;
+    }
+
     // Taint propagates through operations
-    Taint xt = Taint::bottom();
-    xt.join_with(yt);
-    xt.join_with(zt);
+    Taint xt = this->_inv.get(y);
+    xt.propagate(this->_inv.get(z));
     this->_inv.set(x, xt);
   }
 
   void apply(VariableRef x, VariableRef y) override {
-    if (this->is_bottom()) return;
+    if (this->is_bottom())
+      return;
     this->_inv.set(x, this->_inv.get(y));
   }
 
