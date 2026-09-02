@@ -1,30 +1,21 @@
 Package: nikos
-Version: 1.0.0
+Version: 2.4.0
 Architecture: amd64
 Maintainer: Alternative Intelligence <contact@alternativeintelligence.co>
-Installed-Size: 32768
-Depends: libboost-filesystem1.74.0 | libboost-filesystem1.81.0 | libboost-filesystem1.83.0,
- libboost-graph1.74.0 | libboost-graph1.81.0 | libboost-graph1.83.0,
- libboost-regex1.74.0 | libboost-regex1.81.0 | libboost-regex1.83.0,
- libboost-thread1.74.0 | libboost-thread1.81.0 | libboost-thread1.83.0,
- libgmp10 (>= 2:6.1),
- libsqlite3-0 (>= 3.27),
- libtbb12 | libtbb2,
- libedit2,
- zlib1g,
- python3 (>= 3.8)
-Recommends: clang-20, llvm-20
+Installed-Size: 0
+Depends: libboost-filesystem1.83.0, libboost-thread1.83.0, libboost-atomic1.83.0, libgmp10, libgmpxx4ldbl, libsqlite3-0, libtbb12, zlib1g, libzstd1, python3.12, clang-20, llvm-20
 Section: devel
 Priority: optional
 Homepage: https://github.com/alternative-intelligence-cp/nikos
-Description: NIKOS — Static Analyzer for C/C++ (LLVM 20)
- NIKOS (Nitpick Inference Kernel for Open Static Analyzers) is a production-ready
- static analyzer for C/C++ based on Abstract Interpretation. It is a modernized
- fork of NASA's IKOS, upgraded from LLVM 14 to LLVM 20.
+Description: static analyzer for C and C++ based on abstract interpretation
+ NIKOS is a static analyzer for C and C++ programs based on abstract
+ interpretation. It is a fork of NASA's IKOS ported to LLVM 20.
  .
- NIKOS detects buffer overflows, null pointer dereferences, division by zero,
- use of uninitialized variables, double-frees, and 10 other defect categories
- with 64 regression tests passing.
+ It checks for buffer overflows, null pointer dereferences, divisions by zero,
+ integer overflows, uses of uninitialized variables, double frees and other
+ memory errors, and provides taint, concurrency, use-after-free and
+ use-after-move checkers.
  .
- Optional APRON support (13 relational abstract domains) can be enabled by
- building from source with -DAPRON_ROOT=/path/to/apron.
+ NIKOS is installed under /opt/nikos; the tools are linked into /usr/bin.
+ The optional APRON relational abstract domains are enabled by building from
+ source with -DAPRON_ROOT=/path/to/apron.

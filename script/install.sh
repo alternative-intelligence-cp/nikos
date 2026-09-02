@@ -1,89 +1,78 @@
-#!/bin/bash
-# NIKOS Install Script
-# Automatically detects OS, installs dependencies, and downloads the latest release from GitHub.
-
-set -e
+#!/usr/bin/env bash
+# =============================================================================
+# NIKOS installer for Ubuntu 24.04
+# =============================================================================
+# Installs the LLVM 20 toolchain from https://apt.llvm.org and the NIKOS
+# Debian package of the latest GitHub release.
+#
+# Usage: sudo bash install.sh [--tag vX.Y.Z]
+#
+#   curl -sSfL https://raw.githubusercontent.com/alternative-intelligence-cp/nikos/main/script/install.sh | sudo bash
+#
+# The package installs NIKOS under /opt/nikos and links the tools into
+# /usr/bin. To build from source, or for other distributions, see
+# https://github.com/alternative-intelligence-cp/nikos#building-from-source
+# =============================================================================
+set -euo pipefail
 
 REPO="alternative-intelligence-cp/nikos"
-RELEASE_TAG="v2.0.0"
+TAG=""
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+usage() {
+  echo "usage: sudo bash install.sh [--tag vX.Y.Z]"
+  echo "  --tag vX.Y.Z  install the given release instead of the latest one"
+}
 
-echo -e "${BLUE}==============================================${NC}"
-echo -e "${BLUE}     NIKOS - Automatic Installer Script       ${NC}"
-echo -e "${BLUE}==============================================${NC}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag) [ $# -ge 2 ] || { usage >&2; exit 1; }; TAG="$2"; shift 2 ;;
+    --tag=*) TAG="${1#--tag=}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "error: unknown option $1" >&2; usage >&2; exit 1 ;;
+  esac
+done
 
-# Check for root
-if [ "$EUID" -ne 0 ]; then
-  echo -e "${RED}Please run this script as root (sudo).${NC}"
+if [ "$(id -u)" -ne 0 ]; then
+  echo "error: please run this script as root (sudo)" >&2
   exit 1
 fi
 
-# Detect OS
-if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    OS=$ID
-    VERSION=$VERSION_ID
-else
-    echo -e "${RED}Unsupported OS. Cannot detect Linux distribution.${NC}"
-    exit 1
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+fi
+if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
+  echo "error: the NIKOS package is built for Ubuntu 24.04 (found ${PRETTY_NAME:-an unknown system})." >&2
+  echo "See https://github.com/${REPO}#building-from-source to build from source." >&2
+  exit 1
 fi
 
-echo -e "Detected OS: ${GREEN}${OS} ${VERSION}${NC}"
+export DEBIAN_FRONTEND=noninteractive
+echo "Installing the prerequisites"
+apt-get update
+apt-get install --yes --no-install-recommends ca-certificates curl gnupg wget
 
-install_debian() {
-    echo -e "Installing dependencies for Debian/Ubuntu..."
-    apt-get update
-    apt-get install -y wget curl cmake libboost-all-dev libgmp-dev \
-        libsqlite3-dev libtbb-dev libedit-dev zlib1g-dev python3 \
-        llvm-20-dev clang-20 libclang-20-dev
+echo "Adding the LLVM 20 apt repository"
+wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-20 main" > /etc/apt/sources.list.d/llvm-20.list
+apt-get update
 
-    URL="https://github.com/${REPO}/releases/download/${RELEASE_TAG}/nikos-${RELEASE_TAG}-Linux.deb"
-    
-    echo -e "Downloading NIKOS ${RELEASE_TAG} (.deb)..."
-    wget -qO /tmp/nikos.deb "$URL"
-    
-    echo -e "Installing NIKOS package..."
-    dpkg -i /tmp/nikos.deb || apt-get install -f -y
-    
-    rm -f /tmp/nikos.deb
-}
-
-install_rhel() {
-    echo -e "Installing dependencies for RHEL/Fedora..."
-    if command -v dnf >/dev/null 2>&1; then
-        PM="dnf"
-    else
-        PM="yum"
-    fi
-    
-    $PM install -y wget curl cmake boost-devel gmp-devel \
-        sqlite-devel tbb-devel libedit-devel zlib-devel python3 \
-        llvm20-devel clang20
-        
-    URL="https://github.com/${REPO}/releases/download/${RELEASE_TAG}/nikos-${RELEASE_TAG}-Linux.rpm"
-    
-    echo -e "Downloading NIKOS ${RELEASE_TAG} (.rpm)..."
-    wget -qO /tmp/nikos.rpm "$URL"
-    
-    echo -e "Installing NIKOS package..."
-    $PM install -y /tmp/nikos.rpm
-    
-    rm -f /tmp/nikos.rpm
-}
-
-if [[ "$OS" == "ubuntu" || "$OS" == "debian" || "$OS" == "linuxmint" ]]; then
-    install_debian
-elif [[ "$OS" == "fedora" || "$OS" == "rhel" || "$OS" == "centos" ]]; then
-    install_rhel
-else
-    echo -e "${RED}Unsupported OS: ${OS}. Please build from source.${NC}"
+if [ -z "${TAG}" ]; then
+  TAG="$(curl -sSfL "https://api.github.com/repos/${REPO}/releases/latest" | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | head -1)"
+  if [ -z "${TAG}" ]; then
+    echo "error: could not determine the latest release of ${REPO}" >&2
     exit 1
+  fi
 fi
 
-echo -e "${GREEN}NIKOS installation complete!${NC}"
-echo "You can now run 'ikos-analyzer --version' to verify."
+DEB="nikos_${TAG#v}_amd64.deb"
+URL="https://github.com/${REPO}/releases/download/${TAG}/${DEB}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "${TMP}"' EXIT
+
+echo "Downloading ${URL}"
+wget -qO "${TMP}/${DEB}" "${URL}"
+
+echo "Installing NIKOS ${TAG}"
+apt-get install --yes "${TMP}/${DEB}"
+
+echo "NIKOS ${TAG} is installed. Run 'ikos --help' to get started."

@@ -1,20 +1,18 @@
-version: "3.8"
-
 services:
+  # ikos driver: docker compose -f docker/docker-compose.yml run --rm nikos example.c
   nikos:
-    image: nikos:1.0.0
+    image: nikos:latest
     build:
       context: ..
       dockerfile: Dockerfile
     volumes:
-      - .:/work
+      - ${PWD:-.}:/work
     working_dir: /work
-    # Override default entrypoint to use the full ikos wrapper
-    entrypoint: ["/opt/nikos/bin/ikos"]
 
-  # Analyzer-only service (direct ikos-analyzer, no Python wrapper)
+  # analyzer on bitcode: docker compose -f docker/docker-compose.yml run --rm nikos-analyzer ...
   nikos-analyzer:
-    image: nikos:1.0.0
+    image: nikos:latest
+    entrypoint: ["ikos-analyzer"]
     volumes:
-      - .:/work
+      - ${PWD:-.}:/work
     working_dir: /work

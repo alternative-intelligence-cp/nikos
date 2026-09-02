@@ -364,17 +364,11 @@ configure_file(python/setup.py.in python/setup.py @ONLY)
 option(INSTALL_PYTHON_VIRTUALENV "Install a python virtual environment for ikos" ON)
 option(PYTHON_VENV_EXECUTABLE "Path to the python executable of an existing virtual environment")
 if (INSTALL_PYTHON_VIRTUALENV)
-  install(CODE "
-    message(STATUS \"Running python -m venv ${CMAKE_INSTALL_PREFIX}/libexec\")
-    execute_process(COMMAND \"${PYTHON_EXECUTABLE}\" -m venv \"${CMAKE_INSTALL_PREFIX}/libexec\")
-
-    message(STATUS \"Running ${CMAKE_INSTALL_PREFIX}/libexec/bin/python -m pip install -U pip setuptools wheel pygments\")
-    execute_process(COMMAND \"${CMAKE_INSTALL_PREFIX}/libexec/bin/python\" -m pip install -U pip setuptools wheel pygments)
-
-    message(STATUS \"Running ${CMAKE_INSTALL_PREFIX}/libexec/bin/python -m pip install .\")
-    execute_process(COMMAND \"${CMAKE_INSTALL_PREFIX}/libexec/bin/python\" -m pip install .
-                    WORKING_DIRECTORY \"${CMAKE_CURRENT_BINARY_DIR}/python\")
-  ")
+  # The virtual environment is created by an install script, which honors
+  # DESTDIR (used by the Debian and RPM packaging)
+  configure_file(script/install_python_venv.cmake.in
+                 script/install_python_venv.cmake @ONLY)
+  install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/script/install_python_venv.cmake")
   set(PYTHON_VENV_EXECUTABLE "${CMAKE_INSTALL_PREFIX}/libexec/bin/python")
 else()
   # This can be used by the Homebrew formula or by package maintainers.

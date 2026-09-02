@@ -1,0 +1,12 @@
+.git
+build
+build-*
+build_ci_test
+install
+packaging/deb/staging
+packaging/*.deb
+packaging/*.rpm
+*.db
+*.bc
+*.o
+__pycache__

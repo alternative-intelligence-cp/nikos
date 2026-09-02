@@ -1,0 +1,58 @@
+###############################################################################
+#
+# Install script creating the python virtual environment of ikos.
+#
+# It is run by `make install`. When DESTDIR is set, the virtual environment is
+# created in the staging directory and relocated to the installation prefix
+# afterwards.
+#
+# Author: Alternative Intelligence (NIKOS)
+#
+# Contact: https://github.com/alternative-intelligence-cp/nikos
+#
+###############################################################################
+
+set(PYTHON_EXECUTABLE "@PYTHON_EXECUTABLE@")
+set(INSTALL_PREFIX "@CMAKE_INSTALL_PREFIX@")
+set(PYTHON_PACKAGE_DIR "@CMAKE_CURRENT_BINARY_DIR@/python")
+set(RELOCATE_SCRIPT "@CMAKE_CURRENT_SOURCE_DIR@/script/relocate_venv.py")
+
+set(STAGING_PREFIX "$ENV{DESTDIR}${INSTALL_PREFIX}")
+set(VENV_DIR "${STAGING_PREFIX}/libexec")
+set(VENV_PYTHON "${VENV_DIR}/bin/python")
+
+message(STATUS "Running ${PYTHON_EXECUTABLE} -m venv ${VENV_DIR}")
+execute_process(COMMAND "${PYTHON_EXECUTABLE}" -m venv "${VENV_DIR}"
+  RESULT_VARIABLE result)
+if (NOT result EQUAL 0)
+  message(FATAL_ERROR
+    "Could not create the python virtual environment in ${VENV_DIR}. "
+    "Please install the python venv module (python3-venv on Debian and Ubuntu).")
+endif()
+
+message(STATUS "Running ${VENV_PYTHON} -m pip install -U pip setuptools wheel pygments")
+execute_process(
+  COMMAND "${VENV_PYTHON}" -m pip install -U pip setuptools wheel pygments
+  RESULT_VARIABLE result)
+if (NOT result EQUAL 0)
+  message(FATAL_ERROR "Could not install the python dependencies of ikos in ${VENV_DIR}")
+endif()
+
+message(STATUS "Running ${VENV_PYTHON} -m pip install ${PYTHON_PACKAGE_DIR}")
+execute_process(COMMAND "${VENV_PYTHON}" -m pip install .
+  WORKING_DIRECTORY "${PYTHON_PACKAGE_DIR}"
+  RESULT_VARIABLE result)
+if (NOT result EQUAL 0)
+  message(FATAL_ERROR "Could not install the ikos python package in ${VENV_DIR}")
+endif()
+
+if (NOT "$ENV{DESTDIR}" STREQUAL "")
+  message(STATUS "Relocating ${VENV_DIR} to ${INSTALL_PREFIX}/libexec")
+  execute_process(
+    COMMAND "${PYTHON_EXECUTABLE}" "${RELOCATE_SCRIPT}"
+            "${STAGING_PREFIX}" "${INSTALL_PREFIX}" "${VENV_DIR}"
+    RESULT_VARIABLE result)
+  if (NOT result EQUAL 0)
+    message(FATAL_ERROR "Could not relocate the python virtual environment ${VENV_DIR}")
+  endif()
+endif()

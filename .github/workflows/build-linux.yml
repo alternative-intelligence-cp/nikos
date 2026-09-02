@@ -3,12 +3,17 @@ name: Build NIKOS on Linux
 on:
   push:
     branches: [main, dev-*]
+    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
 
     env:
       MAKEFLAGS: -j4
@@ -17,19 +22,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install LLVM 20
+      - name: Add the LLVM 20 apt repository
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
-          sudo add-apt-repository -y "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-20 main"
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-20.list
           sudo apt-get update
 
       - name: Install dependencies
         run: |
           sudo apt-get install --yes \
-            gcc g++ cmake libgmp-dev libboost-all-dev \
-            libsqlite3-dev libtbb-dev libz-dev libedit-dev \
+            gcc g++ cmake libgmp-dev \
+            libboost-dev libboost-filesystem-dev libboost-thread-dev libboost-test-dev \
+            libsqlite3-dev libtbb-dev libz-dev libzstd-dev libedit-dev \
             nlohmann-json3-dev \
-            python3 python3-pip \
+            python3 python3-pip python3-venv \
             llvm-20 llvm-20-dev llvm-20-tools clang-20 libclang-20-dev
 
       - name: Build NIKOS
@@ -59,25 +65,47 @@ jobs:
 
       - name: Verify installation
         run: |
-          ikos-analyzer --help | head -5
+          ikos --version
+          ikos-analyzer --version
+          printf 'int main(void) {\n  int a[2] = {0, 0};\n  return a[2];\n}\n' > overflow.c
+          ikos -a boa overflow.c | tee ikos.log
+          grep -q "error: buffer overflow" ikos.log
 
+      # The remaining steps run for tags only: they build the Debian package,
+      # check it, and publish it with the release notes taken from CHANGELOG.md.
 
+      - name: Build the Debian package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash packaging/deb/build.sh "${GITHUB_REF_NAME}"
 
-      - name: Install Packaging Dependencies
+      - name: Check the Debian package
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          sudo apt-get install -y dpkg-dev
+          sudo apt-get install --yes ./packaging/nikos_*.deb
+          /usr/bin/ikos --version
+          /usr/bin/ikos -a boa overflow.c | tee ikos-deb.log
+          grep -q "error: buffer overflow" ikos-deb.log
 
-      - name: Build Debian Package
+      - name: Extract the release notes
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          export VERSION="${GITHUB_REF_NAME}"
-          bash packaging/deb/build.sh "$VERSION"
+          version="${GITHUB_REF_NAME#v}"
+          awk -v version="${version}" '
+            /^## \[/ { printing = index($0, "[" version "]") > 0; next }
+            printing
+          ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "NIKOS ${GITHUB_REF_NAME}. See CHANGELOG.md for details." > release-notes.md
+          fi
+          cat release-notes.md
 
-      - name: Publish GitHub Release
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          files: packaging/*.deb
+          name: NIKOS ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: packaging/nikos_*.deb
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
