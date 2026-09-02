@@ -61,13 +61,16 @@ astree-ex.db
 output.db
 *.orig
 *.rej
-.pyc
 packaging/deb/staging/
 packaging/*.deb
 packaging/*.rpm
-install/
+/install/
 build-deb/
 build_ci_test/
+
+# Python
+__pycache__/
+*.pyc
 
 # Root-level scratch / dev artifacts
 *.ar
