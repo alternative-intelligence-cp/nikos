@@ -5,7 +5,7 @@ interpretation. It is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos),
 developed by the NASA Ames Research Center, ported from LLVM 14 to LLVM 20 and
 extended with additional checkers.
 
-![Version](https://img.shields.io/badge/version-2.3.1.1-purple?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.4.0-purple?style=flat-square)
 ![LLVM 20](https://img.shields.io/badge/LLVM-20-blue?style=flat-square&logo=llvm)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?style=flat-square&logo=cplusplus)
 ![License: NOSA 1.3](https://img.shields.io/badge/License-NOSA%201.3-green?style=flat-square)
