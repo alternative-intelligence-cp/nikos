@@ -1,101 +1,71 @@
-# NIKOS Docker Guide
+# Docker
 
-NIKOS provides an official Docker image for easy deployment without a local
-LLVM 20 toolchain installation.
+The `Dockerfile` at the root of the repository builds an image containing
+NIKOS and the clang-20 toolchain, so that C and C++ programs can be analyzed
+without installing LLVM 20 locally. The image is built from the sources of the
+checkout.
 
-## Quick Start
+## Building the image
 
 ```bash
-# Build the image
-docker build -t nikos:1.0.0 .
-
-# Analyze a C file (mounts current directory into /work)
-docker run --rm -v $(pwd):/work nikos:1.0.0 \
-    -a=boa,nullity,dbz -d=interval \
-    -entry-points=main -proc=inter \
-    /work/my_program.pp.bc -o /work/results.db
+docker build -t nikos .
 ```
 
-## Workflow
+The first stage builds NIKOS on Ubuntu 24.04. The second stage copies the
+install tree (`/opt/nikos`) into a runtime image with `clang-20`, `llvm-20` and
+the runtime libraries.
 
-The Docker image contains `ikos-analyzer` (the core analysis binary), `ikos-pp`
-(bitcode preprocessor), and `clang-20`. The typical workflow:
+## Analyzing a program
+
+The entry point of the image is the `ikos` driver. Mount the directory that
+contains the sources on `/work`, the working directory of the container:
 
 ```bash
-# 1. Compile your file to LLVM bitcode (can do this outside Docker)
-clang-20 -c -emit-llvm -g -O0 my_program.c -o my_program.bc
+docker run --rm -v "$(pwd)":/work nikos example.c
+docker run --rm -v "$(pwd)":/work nikos -a boa,nullity,dbz -d dbm example.c
+```
 
-# 2. Preprocess with ikos-pp
-docker run --rm -v $(pwd):/work --entrypoint ikos-pp nikos:1.0.0 \
-    -opt=basic -entry-points=main \
-    /work/my_program.bc -o /work/my_program.pp.bc
+The results are written to `output.db` in the mounted directory. The other
+tools are run with `--entrypoint`:
 
-# 3. Analyze
-docker run --rm -v $(pwd):/work nikos:1.0.0 \
-    -a=boa,nullity,dbz -d=interval \
-    -entry-points=main -proc=inter \
-    /work/my_program.pp.bc -o /work/results.db
+```bash
+docker run --rm -v "$(pwd)":/work --entrypoint ikos-report nikos output.db
+docker run --rm -v "$(pwd)":/work --entrypoint ikos-report nikos -f sarif output.db
+```
 
-# 4. Read results (SQLite)
-sqlite3 results.db "SELECT status, COUNT(*) FROM checks GROUP BY status"
+## Analyzing bitcode
+
+Bitcode compiled outside of the container is preprocessed and analyzed with
+`ikos-pp` and `ikos-analyzer`:
+
+```bash
+clang-20 -c -emit-llvm -g -O0 -Xclang -disable-O0-optnone -D__IKOS__ example.c -o example.bc
+docker run --rm -v "$(pwd)":/work --entrypoint ikos-pp nikos \
+    -opt=basic -entry-points=main example.bc -o example.pp.bc
+docker run --rm -v "$(pwd)":/work --entrypoint ikos-analyzer nikos \
+    -a=boa,dbz,nullity -d=interval -entry-points=main -proc=inter \
+    example.pp.bc -o output.db
 ```
 
 ## Docker Compose
 
-Use the provided `docker/docker-compose.yml` for convenience:
+`docker/docker-compose.yml` defines the `nikos` service (the `ikos` driver) and
+the `nikos-analyzer` service (`ikos-analyzer`). Both mount the current
+directory on `/work`:
 
 ```bash
-# From the repo root
-docker compose -f docker/docker-compose.yml run nikos-analyzer \
-    -a=boa -d=interval -entry-points=main -proc=inter \
-    /work/my_program.pp.bc -o /work/results.db
+docker compose -f docker/docker-compose.yml build
+docker compose -f docker/docker-compose.yml run --rm nikos example.c
+docker compose -f docker/docker-compose.yml run --rm nikos-analyzer \
+    -a=boa -d=interval -entry-points=main example.pp.bc -o output.db
 ```
 
-## Image Details
+## Image details
 
 | Property | Value |
 |---|---|
-| Base image | `ubuntu:24.04` (runtime) |
-| NIKOS install | `/opt/nikos` |
-| PATH | `/opt/nikos/bin` prepended |
-| Default entrypoint | `ikos-analyzer` |
-| APRON | Not included (requires source build) |
-
-## Building with APRON
-
-To build a Docker image with APRON support, extend the Dockerfile:
-
-```dockerfile
-FROM nikos:1.0.0 AS nikos-apron
-# ... APRON build steps (see doc/install/1.0/APRON.md)
-```
-
-Note: APRON adds significant build time and image size. It is not included in
-the default image.
-
-## CI Integration
-
-```yaml
-# GitHub Actions example
-jobs:
-  analyze:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build NIKOS image
-        run: docker build -t nikos:1.0.0 .
-      - name: Compile to bitcode
-        run: |
-          sudo apt-get install -y clang-20
-          clang-20 -c -emit-llvm -g -O0 src/main.c -o main.bc
-          docker run --rm -v $(pwd):/work --entrypoint ikos-pp nikos:1.0.0 \
-            -opt=basic -entry-points=main /work/main.bc -o /work/main.pp.bc
-      - name: Analyze
-        run: |
-          docker run --rm -v $(pwd):/work nikos:1.0.0 \
-            -a=boa,nullity,dbz -d=interval \
-            -entry-points=main -proc=inter \
-            /work/main.pp.bc -o /work/results.db
-          sqlite3 results.db \
-            "SELECT CASE status WHEN 2 THEN 'ERROR' WHEN 3 THEN 'WARNING' END, COUNT(*) FROM checks WHERE status > 1 GROUP BY status"
-```
+| Base image | `ubuntu:24.04` |
+| Install prefix | `/opt/nikos`, on the `PATH` |
+| Entry point | `ikos` |
+| Toolchain | `clang-20` and `llvm-20` from [apt.llvm.org](https://apt.llvm.org) |
+| APRON | not included; build from source with `-DAPRON_ROOT` to use the APRON domains |

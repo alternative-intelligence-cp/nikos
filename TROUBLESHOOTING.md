@@ -1,141 +1,136 @@
 # Troubleshooting
 
-This document covers common issues with NIKOS and how to resolve them.
+Common problems when building and running NIKOS. For anything else, please
+open a [GitHub issue](https://github.com/alternative-intelligence-cp/nikos/issues).
 
-**Contact:** [GitHub Issues](https://github.com/alternative-intelligence-cp/nikos/issues)
+## Building
 
----
+### `Could NOT find LLVM` or `LLVM 20 is required.`
 
-## Build Issues
+NIKOS requires LLVM 20, which Ubuntu 22.04 and 24.04 do not ship. Add the
+[apt.llvm.org](https://apt.llvm.org) repository as described in the
+[README](README.md#building-from-source), install `llvm-20-dev`, and give the
+path of `llvm-config` to CMake, otherwise CMake may pick the LLVM 17 or 18 of
+the distribution:
 
-### "Could NOT find LLVM" while running cmake
-
-CMake could not find LLVM.
-
-First, install LLVM 20:
 ```bash
-wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh && sudo ./llvm.sh 20
+cmake -DLLVM_CONFIG_EXECUTABLE=/usr/lib/llvm-20/bin/llvm-config ..
 ```
 
-If the error persists, give cmake the full path:
+### `Could NOT find Clang` or `LLVM and Clang versions do not match.`
+
+Install `clang-20`. If several versions of clang are installed, pass the path
+explicitly:
+
 ```bash
-cmake -DLLVM_CONFIG_EXECUTABLE=/usr/bin/llvm-config-20 ..
+cmake -DCLANG_EXECUTABLE=/usr/lib/llvm-20/bin/clang ..
 ```
 
-### "Could NOT find Clang" while running cmake
+### The configuration downloads nlohmann/json
 
-Install clang-20 and pass its path explicitly:
+The analyzer uses the header-only [nlohmann/json](https://github.com/nlohmann/json)
+library. When it is not installed, CMake downloads it, which requires network
+access. Install `nlohmann-json3-dev` (Debian, Ubuntu) or `nlohmann-json`
+(Homebrew) to avoid the download.
+
+### `make install` fails while creating the python virtual environment
+
+`make install` creates a python virtual environment in `<prefix>/libexec` and
+installs the `ikos` python package in it with `pip`. This requires the python
+`venv` module (`python3-venv` on Debian and Ubuntu) and network access to
+download `pip`, `setuptools`, `wheel` and `pygments`. To use an existing
+virtual environment instead, configure with:
+
 ```bash
-sudo apt-get install clang-20
-cmake -DCLANG_EXECUTABLE=/usr/bin/clang-20 ..
+cmake -DINSTALL_PYTHON_VIRTUALENV=OFF \
+      -DPYTHON_VENV_EXECUTABLE=/path/to/venv/bin/python ..
 ```
 
-### "/usr/bin/ld: cannot find -lLLVMCore"
+and install the package yourself after `make install`:
 
-Your LLVM was built as a single shared library (`libLLVM.so`). Fix:
 ```bash
-cmake -DBUILD_SHARED_LIBS=ON -DIKOS_LINK_LLVM_DYLIB=ON ..
+/path/to/venv/bin/python -m pip install build/analyzer/python
 ```
 
-### "Two passes with the same argument (-domtree) attempted to be registered!"
+### `cannot find -lLLVMCore` or `Two passes with the same argument (-domtree) attempted to be registered!`
 
-You are mixing shared and static LLVM libraries. Fix:
+LLVM is available as a single shared library (`libLLVM.so`) only, or shared and
+static LLVM libraries are mixed. Link against the shared library:
+
 ```bash
-cmake -DBUILD_SHARED_LIBS=ON -DIKOS_LINK_LLVM_DYLIB=ON ..
+cmake -DIKOS_LINK_LLVM_DYLIB=ON ..
 ```
 
----
+## Running
 
-## LLVM 20-Specific Build Errors
+### `ikos: command not found`
 
-These errors appear when building against LLVM 20 from a stale checkout.
-All of these are already fixed in NIKOS v1.0.0.
+Add `<prefix>/bin` to the `PATH`. The Debian package links the tools into
+`/usr/bin`.
 
-| Error | Fix |
-|---|---|
-| `no member named 'DW_TAG_typedef' in namespace 'llvm::dwarf'` | Add `#include <llvm/BinaryFormat/Dwarf.h>` |
-| `member access into incomplete type 'llvm::GlobalAlias'` | Add `#include <llvm/IR/GlobalAlias.h>` |
-| `no member named 'toString'` on `APInt` | Add `#include <llvm/ADT/SmallString.h>` |
-| `use of undeclared 'gep_type_begin'` | Add `#include <llvm/IR/GetElementPtrTypeIterator.h>` |
-| `'llvm::Optional' is not a member of 'llvm'` | Replace with `std::optional`; `llvm::None` → `std::nullopt` |
-| `initializeXxxPass` linker errors | Remove calls — legacy passes were deleted in LLVM 17+ |
-| Opaque pointer type assertion failures | These are handled by `OPAQUE_PTR_TOLERANCE` in the test runner |
+### `AssertionError: could not find clang executable`
 
----
+The `ikos` driver runs the clang found when NIKOS was configured, and
+`ikos-scan` runs the `llvm-link` of the same LLVM installation. Install
+`clang-20` and `llvm-20`, or rebuild NIKOS against the installed toolchain.
 
-## APRON Build Issues
+### The taint analysis reports a missing configuration
 
-### "memory access violation at address: 0x00000088"
-
-This is a bug in system-provided APRON packages. Always build APRON from source:
-```bash
-git clone https://github.com/antoinemine/apron.git
-```
-See `doc/install/1.0/APRON.md` for the full build guide.
-
-### APRON linker errors ("undefined reference to `ap_interval_alloc`")
-
-The APRON libraries require a specific link order and the `libitvMPQ` archive.
-NIKOS's `cmake/FindAPRON.cmake` handles this automatically. Ensure you pass:
-```bash
-cmake -DAPRON_ROOT=/path/to/apron/install ..
-```
-
-### ikos-analyzer crashes when using APRON domains with multiple threads
-
-APRON is **not thread-safe**. Never use APRON domains with the `-j N` parallel
-flag. For analysis, run single-threaded.
-
----
-
-## Installation Issues
-
-### "Could not find ikos python module" while running ikos
-
-The `ikos` front-end wrapper needs the Python module on the path:
-```bash
-export PYTHONPATH=/path/to/nikos/install/lib/python*/ikos
-```
-
-Or add it permanently to your shell profile.
-
----
-
-## Analysis Issues
+`ikos-analyzer -a=taint` requires `-taint-config=<file>`. The `ikos` driver
+passes `share/ikos/taint_config.json` by default, a profile of
+`share/ikos/profiles/` with `--taint-profile`, or a file with `--taint-config`.
 
 ### Exited with signal SIGKILL (out of memory)
 
-NIKOS ran out of memory. Options:
+The analysis ran out of memory. In order of preference:
 
-1. Disable the fixpoint cache (reduces memory at the cost of speed):
-   ```bash
-   ikos-analyzer --no-fixpoint-cache ...
-   ```
-2. Use intraprocedural analysis (no cross-function summary):
-   ```bash
-   ikos-analyzer --proc=intra ...
-   ```
-3. Analyze individual translation units separately.
+1. Disable the fixpoint cache, which trades memory for time:
+   `ikos --no-fixpoint-cache example.c`
+2. Use the intraprocedural analysis: `ikos --proc=intra example.c`
+3. Analyze the translation units separately, or restrict the entry points with
+   `--entry-points`.
 
-### False positives from external library functions
+### Unknown library functions produce warnings
 
-NIKOS treats unknown library functions as returning unconstrained values,
-which can cause spurious warnings at call sites. Limit the analysis scope:
+The return values and side effects of functions without a body or a built-in
+model are unknown to the analysis, which reports warnings at the calls that
+depend on them. Link the bitcode of the library with `ikos-scan` when its
+sources are available, or restrict the analysis with `--entry-points`.
+
+### `__memcpy_chk` and other fortified functions
+
+With `-D_FORTIFY_SOURCE`, glibc replaces `memcpy`, `memset` and other
+functions by checked variants that the analyzer does not model. The `ikos`
+driver compiles with `-D_FORTIFY_SOURCE=0`; do the same when compiling bitcode
+yourself:
+
 ```bash
-ikos-analyzer -a=boa,nullity --entry-points=my_func ...
+clang-20 -D_FORTIFY_SOURCE=0 -c -emit-llvm -g -O0 -Xclang -disable-O0-optnone -D__IKOS__ example.c -o example.bc
 ```
 
-### Source Code Fortification (`__memset_chk`, `__memcpy_chk`)
+### Multi-threaded programs
 
-With `-D_FORTIFY_SOURCE=2`, glibc replaces `memset`/`memcpy` with
-`__memset_chk`/`__memcpy_chk`. NIKOS treats these as unknown functions.
-Fix by disabling fortification at compile time:
-```bash
-clang-20 -D_FORTIFY_SOURCE=0 -c -emit-llvm -g -O0 myfile.c -o myfile.bc
-```
+The value analysis assumes a sequential execution: the invariants it computes
+do not account for interleavings, so the results on shared data modified by
+several threads are unsound. The `concurrency` checker is a separate lockset
+analysis that reports accesses to shared memory without a held mutex and
+mutexes acquired twice in `pthread` and `std::thread` programs.
 
-### Analyzing multi-threaded code
+## APRON
 
-NIKOS does not model multi-threaded execution. Concurrent programs will
-produce unsound results. This is a known limitation of single-threaded
-abstract interpretation.
+### `memory access violation` when using an APRON domain
+
+The APRON packages of some distributions are broken. Build APRON from source as
+described in [doc/install/APRON.md](doc/install/APRON.md) and configure NIKOS
+with `-DAPRON_ROOT=/path/to/apron`.
+
+### `undefined reference to ap_...` when linking with APRON
+
+The APRON libraries must be linked in a specific order, and `libitvMPQ` is
+needed by the PPL and pkgrid domains; `cmake/FindAPRON.cmake` handles both when
+`-DAPRON_ROOT` points to a complete installation with `include/` and `lib/`.
+
+### Crashes with an APRON domain and `-j`
+
+APRON is not thread-safe. Do not combine the APRON domains with the parallel
+analysis (`-j N`).

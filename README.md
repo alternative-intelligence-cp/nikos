@@ -1,386 +1,265 @@
 # NIKOS
 
-**Nitpick Inference Kernel for Open Static Analyzers**
-
-A modernized fork of [NASA's IKOS](https://github.com/NASA-SW-VnV/ikos), upgraded from LLVM 14 to **LLVM 20**.
-Detect and prove the absence of runtime errors in C/C++ using Abstract Interpretation.
+NIKOS is a static analyzer for C and C++ programs based on abstract
+interpretation. It is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos),
+developed by the NASA Ames Research Center, ported from LLVM 14 to LLVM 20 and
+extended with additional checkers.
 
 ![Version](https://img.shields.io/badge/version-2.3.1.1-purple?style=flat-square)
 ![LLVM 20](https://img.shields.io/badge/LLVM-20-blue?style=flat-square&logo=llvm)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?style=flat-square&logo=cplusplus)
-![Tests](https://img.shields.io/badge/tests-64%2F64%20passing-brightgreen?style=flat-square)
-![APRON](https://img.shields.io/badge/APRON-optional-blue?style=flat-square)
 ![License: NOSA 1.3](https://img.shields.io/badge/License-NOSA%201.3-green?style=flat-square)
 
----
+## Contents
 
-## Table of Contents
-
-- [Why NIKOS?](#why-nikos)
-- [Architecture](#architecture)
+- [Overview](#overview)
 - [Checkers](#checkers)
 - [Prerequisites](#prerequisites)
-- [Building from Source](#building-from-source)
-- [APRON Support (Optional)](#apron-support-optional)
+- [Building from source](#building-from-source)
+- [APRON support](#apron-support)
 - [Usage](#usage)
-- [Library Integration](#library-integration)
-- [Installation](#installation)
-- [Releases](#releases)
-- [Troubleshooting](#troubleshooting)
-- [Working with the Test Suite](#working-with-the-test-suite)
+- [Library integration](#library-integration)
+- [Installation packages](#installation-packages)
+- [Tests](#tests)
+- [Documentation](#documentation)
 - [Contributing](#contributing)
 - [License](#license)
-- [Acknowledgements](#acknowledgements)
 
-## Why NIKOS?
+## Overview
 
-[IKOS](https://github.com/NASA-SW-VnV/ikos) is a powerful static analyzer developed by NASA, with over 3,200 stars on GitHub — but it is pinned to **LLVM 14.0.x** and has not been updated since 2022. Modern LLVM toolchains (17+) introduced breaking changes that make upstream IKOS unbuildable:
+IKOS is pinned to LLVM 14. Newer LLVM releases removed typed pointers, replaced
+the debug intrinsics by debug records and removed the legacy pass creators that
+IKOS relied on. NIKOS builds against LLVM 20 and keeps the IKOS analyses intact:
 
-| Challenge | What Changed |
-|---|---|
-| **Opaque pointers** | LLVM removed typed pointers; all `ptr` types are now opaque |
-| **Debug info records** | Intrinsic-based debug info replaced by `DbgRecord` |
-| **PassBuilder API** | Legacy pass manager removed in favor of the new PM |
+- The LLVM to AR importer recovers the element types of pointers from the debug
+  information (`ptr` alone does not carry them anymore), including anonymous
+  `typedef struct` types, class templates and C++ member pointers. Only values
+  without debug information, such as run-time type information and virtual
+  tables, are typed as pointers to an opaque type.
+- `ikos-pp` runs the LLVM passes through the legacy pass manager where the pass
+  creators still exist, and through the new pass manager for the others.
+- Sized and aligned variants of `operator new` and `operator delete`, which
+  clang 19 and later emit by default, are lowered to the basic variants so that
+  the memory checkers see them.
+- The code base is C++17.
 
-NIKOS solves this. If your project uses LLVM 17–20 and you need abstract interpretation, NIKOS is a drop-in path forward.
+NIKOS adds four checkers to the IKOS set: taint analysis, a concurrency checker,
+a use-after-free checker and a use-after-move checker (see below), and optional
+support for the APRON numerical abstract domains.
 
-### Key Changes from Upstream
-
-- **LLVM 14 → LLVM 20** — full opaque pointer support, modern debug info, new PassBuilder
-- **C++14 → C++17** — structured bindings, `std::optional`, `if constexpr`
-- **Fixed type translation** for LLVM's opaque pointer migration
-- **Updated AR factory** for LLVM 20 IR structure changes
-- **`llvm::Optional` removed** — all checker headers/sources migrated to `std::optional`/`std::nullopt` (27 files; `llvm::Optional` was dropped in LLVM 17)
-- **Explicit header includes** — LLVM 20 tightened transitive-include guarantees; `SmallString.h`, `BinaryFormat/Dwarf.h`, `GetElementPtrTypeIterator.h`, and `GlobalAlias.h` are now explicitly included in `operands.cpp`
-- **Dynamic linking support** — `libikos-ar.a` and `libikos-llvm-to-ar.a` are usable as libraries
-- **In-memory module ingestion** — analyze LLVM modules without writing bitcode to disk
-
-## Architecture
-
-NIKOS is organized into four layers. Each layer depends only on the ones below it:
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  analyzer/          Runs checkers on AR, reports bugs    │
-│  ikos-analyzer                                           │
-├──────────────────────────────────────────────────────────┤
-│  frontend/llvm/     Translates LLVM IR → AR              │
-│  ikos-pp, ikos-import                                    │
-├──────────────────────────────────────────────────────────┤
-│  ar/                Abstract Representation (generic     │
-│                     assembly language, simpler than IR)   │
-├──────────────────────────────────────────────────────────┤
-│  core/              Abstract Interpretation framework    │
-│                     Domains, fixpoint iterators, CFGs    │
-└──────────────────────────────────────────────────────────┘
-```
-
-**Data flow:** `C/C++ source` → *clang* → `LLVM IR` → *ikos-pp* → `preprocessed IR` → *ikos-import* → `AR` → *ikos-analyzer* → `results (SQLite / JSON)`
+The analysis pipeline is: `clang -emit-llvm` produces LLVM bitcode, `ikos-pp`
+preprocesses it, and `ikos-analyzer` translates it to the Abstract
+Representation (AR) and runs the analyses. Results are stored in an SQLite
+database and rendered by `ikos-report` (text, JSON, SARIF, JUnit, CSV) or
+`ikos-view` (HTML). The `ikos` driver runs the whole pipeline; `ikos-import`
+prints the AR of a bitcode file for debugging.
 
 ## Checkers
 
-NIKOS ships 16 analysis checkers:
-
-| Checker | ID | Detects |
+| Checker | Option | Reports |
 |---|---|---|
-| Buffer Overflow | `boa` | Out-of-bounds array/pointer access |
-| Division by Zero | `dbz` | Integer and floating-point division by zero |
-| Null Pointer Dereference | `nullity` | Null pointer reads/writes |
-| Signed Integer Overflow | `sio` | Signed arithmetic overflow (UB) |
-| Unsigned Integer Overflow | `uio` | Unsigned arithmetic wrapping |
-| Shift Count | `shc` | Invalid shift amounts |
-| Pointer Overflow | `poa` | Pointer arithmetic overflow |
-| Uninitialized Variable | `uva` | Use of uninitialized memory |
-| Dead Code | `dca` | Unreachable code |
-| Double Free | `dfa` | Double-free / use-after-free |
-| Soundness | `sound` | Analysis soundness warnings |
-| Function Call | `fca` | Invalid function calls |
-| Memory | `mem` | General memory safety |
-| Pointer Alignment | `pcmp` | Misaligned pointer access |
-| Assertion Prover | `prover` | User-supplied assertion verification |
-| Debug | `dbg` | Debug checker internals |
+| Buffer Overflow Analysis | `boa` | out-of-bounds memory accesses, use after free and use after return |
+| Division by Zero Analysis | `dbz` | integer divisions by zero |
+| Null Pointer Dereference Analysis | `nullity` | null pointer dereferences |
+| Assertion Prover | `prover` | violated `__ikos_assert()` conditions |
+| Unaligned Pointer Analysis | `upa` | misaligned memory accesses |
+| Uninitialized Variable Analysis | `uva` | reads of uninitialized variables |
+| Signed Integer Overflow Analysis | `sio` | signed integer overflows |
+| Unsigned Integer Overflow Analysis | `uio` | unsigned integer wrap-around |
+| Shift Count Analysis | `shc` | invalid shift amounts |
+| Pointer Overflow Analysis | `poa` | pointer arithmetic overflows |
+| Pointer Comparison Analysis | `pcmp` | comparisons of pointers to different objects |
+| Soundness Analysis | `sound` | constructs that make the analysis unsound |
+| Function Call Analysis | `fca` | calls through function pointers of the wrong type |
+| Dead Code Analysis | `dca` | unreachable statements |
+| Double Free Analysis | `dfa` | double and invalid frees |
+| Debugger | `dbg` | output of `__ikos_print_values()` and `__ikos_print_invariant()` |
+| Memory Watcher | `watch` | writes to a memory location given by `__ikos_watch_mem()` |
+| Concurrency Analysis | `concurrency` | accesses to shared memory without a held mutex, mutexes acquired twice |
+| Taint Analysis | `taint` | untrusted data reaching sensitive functions (command injection, path traversal, format string, SQL injection) |
+| Use-After-Free Analysis | `uaf` | use after free and use after return, as a dedicated checker |
+| Use-After-Move Analysis | `uam` | dereferences of a moved-from object, such as a `std::unique_ptr` |
+
+The `ikos` driver runs `boa dbz nullity prover uva sio shc pcmp sound fca dca dfa
+dbg` by default; the others are enabled with `-a`. The taint analysis reads its
+sources, sinks and sanitizers from a JSON configuration (`share/ikos/taint_config.json`
+and the profiles in `share/ikos/profiles/`). The concurrency checker is an
+intraprocedural lockset analysis and reports warnings; see
+[doc/USAGE.md](doc/USAGE.md) for the precise semantics and limitations of each
+checker.
 
 ## Prerequisites
 
-| Dependency | Minimum Version | Required |
-|---|---|---|
-| LLVM + Clang | 20 | ✅ |
-| CMake | 3.20 | ✅ |
-| C++ compiler | GCC ≥ 9 or Clang ≥ 10 | ✅ |
-| Boost | 1.71 | ✅ |
-| GMP | 6.1 | ✅ |
-| SQLite3 | 3.27 | ✅ |
-| TBB | 2020 | ✅ |
-| Python | 3.8 | ✅ |
-| zlib, libedit | (system) | ✅ |
-| MPFR | 4.0 | Optional (APRON) |
-| PPL | 1.2 | Optional (APRON) |
-| APRON | source build | Optional |
+| Dependency | Version |
+|---|---|
+| LLVM and Clang | 20.x |
+| CMake | 3.14 or later |
+| C++17 compiler | GCC 9 or later, Clang 10 or later |
+| Boost | 1.55 or later |
+| GMP | 6.1 or later |
+| SQLite3 | 3.27 or later |
+| TBB | 2 or later |
+| zlib, zstd, libedit | system packages, required by the LLVM libraries |
+| nlohmann_json | 3.2.0 or later (downloaded with FetchContent when missing) |
+| Python | 3 with the `venv` module; `make install` runs `pip install` in a virtual environment |
+| MPFR, PPL, APRON | optional, for the APRON abstract domains |
 
-## Building from Source
+## Building from source
 
-Tested on **Ubuntu 22.04** and **Ubuntu 24.04**.
-
-### 1. Install dependencies
+Tested on Ubuntu 22.04 and 24.04. Ubuntu 24.04 ships LLVM 18, so LLVM 20 comes
+from [apt.llvm.org](https://apt.llvm.org) (replace `noble` by `jammy` on Ubuntu
+22.04):
 
 ```bash
+wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-20.list
 sudo apt-get update
-sudo apt-get install -y cmake libboost-all-dev libgmp-dev \
-  libsqlite3-dev libtbb-dev libedit-dev zlib1g-dev python3 \
-  llvm-20-dev clang-20 libclang-20-dev
+sudo apt-get install -y cmake g++ libboost-dev libboost-filesystem-dev \
+  libboost-thread-dev libboost-test-dev libgmp-dev libsqlite3-dev libtbb-dev \
+  libedit-dev zlib1g-dev libzstd-dev nlohmann-json3-dev python3 python3-venv \
+  python3-pip \
+  llvm-20 llvm-20-dev llvm-20-tools clang-20
 ```
-
-### 2. Clone and build
 
 ```bash
 git clone https://github.com/alternative-intelligence-cp/nikos.git
 cd nikos
 mkdir build && cd build
-cmake -DCMAKE_INSTALL_PREFIX=$(pwd)/../install \
-      -DLLVM_CONFIG_EXECUTABLE=$(which llvm-config-20) ..
+cmake -DCMAKE_INSTALL_PREFIX=/path/to/nikos-install \
+      -DLLVM_CONFIG_EXECUTABLE=/usr/lib/llvm-20/bin/llvm-config ..
 make -j$(nproc)
 make install
 ```
 
-The install tree will contain `bin/`, `lib/`, and `include/` directories under `nikos/install/`.
+The install tree contains `bin/` (the tools), `include/` and `lib/` (the
+libraries), `libexec/` (the Python virtual environment of the drivers) and
+`share/ikos/` (the taint configuration). Step-by-step guides:
+[doc/install/UBUNTU_22.04.md](doc/install/UBUNTU_22.04.md) and
+[doc/install/UBUNTU_24.04.md](doc/install/UBUNTU_24.04.md).
 
-## APRON Support (Optional)
+## APRON support
 
-[APRON](https://github.com/antoinemine/apron) is a C library of numerical abstract domains for static analysis. Enabling it adds 13 additional analysis domains with stronger relational reasoning:
+[APRON](https://github.com/antoinemine/apron) is a library of numerical
+abstract domains. When NIKOS is built with `-DAPRON_ROOT=/path/to/apron`, the
+following domains become available with `-d`:
 
-| Domain | Flag |
+| Option | Domain |
 |---|---|
-| `apron-interval` | APRON interval (baseline) |
-| `apron-octagon` | Octagon domain (x±y≤c constraints) |
-| `apron-polka-polyhedra` | Convex polyhedra (maximum precision) |
-| `apron-polka-linear-equalities` | Linear equalities only |
-| `apron-ppl-polyhedra` | PPL polyhedra |
-| `apron-ppl-linear-congruences` | PPL linear congruences |
-| `apron-pkgrid-polyhedra-lin-cong` | Product of polyhedra + congruences |
-| `var-pack-apron-*` | Variable-packing variants of all above |
+| `apron-interval` | intervals |
+| `apron-octagon` | octagons |
+| `apron-polka-polyhedra` | convex polyhedra (Polka) |
+| `apron-polka-linear-equalities` | linear equalities (Polka) |
+| `apron-ppl-polyhedra` | convex polyhedra (PPL) |
+| `apron-ppl-linear-congruences` | linear congruences (PPL) |
+| `apron-pkgrid-polyhedra-lin-cong` | product of polyhedra and linear congruences |
+| `var-pack-apron-*` | the same domains with variable packing |
 
-### Build APRON from source
-
-```bash
-# Install APRON build dependencies
-sudo apt-get install -y libmpfr-dev libppl-dev ocaml ocaml-findlib camlidl m4
-
-# Clone and build APRON (C API only, no OCaml bindings)
-git clone https://github.com/antoinemine/apron.git
-cd apron
-cp Makefile.config.model Makefile.config
-# Edit Makefile.config:
-#   APRON_PREFIX = /path/to/apron/install
-#   HAS_PPL = 1
-#   HAS_OCAML =
-#   HAS_OCAMLOPT =
-make -j$(nproc)
-make install  # or manually copy headers and .a files
-```
-
-### Build NIKOS with APRON
-
-```bash
-cmake -DAPRON_ROOT=/path/to/apron/install \
-      -DLLVM_CONFIG_EXECUTABLE=$(which llvm-config-20) ..
-make -j$(nproc)
-```
-
-> **Note:** APRON is not thread-safe. Do not use `-j N` parallelism when running analysis with APRON domains.
-
-### Use an APRON domain
-
-```bash
-# Use octagon domain for stronger relational precision
-ikos-analyzer -a=boa -d=apron-octagon -entry-points=main example.pp.bc -o out.db
-
-# Use polka-polyhedra for maximum precision (slower)
-ikos-analyzer -a=boa -d=apron-polka-polyhedra -entry-points=main example.pp.bc -o out.db
-```
+See [doc/install/APRON.md](doc/install/APRON.md) to build APRON. APRON
+is not thread-safe: do not combine its domains with `-j N`.
 
 ## Usage
 
-### Quick start
-
 ```bash
-# Add NIKOS to your PATH
-export PATH=/path/to/nikos/install/bin:$PATH
+export PATH=/path/to/nikos-install/bin:$PATH
 
-# Analyze a C file (all checkers, default settings)
+# Run the default analyses on a C file
 ikos example.c
+
+# Select the analyses and the abstract domain
+ikos -a boa,nullity,dbz -d dbm example.c
+
+# Enable the taint analysis with the POSIX profile
+ikos -a taint --taint-profile posix example.c
+
+# Render the results
+ikos-report output.db
+ikos-report -f sarif output.db > report.sarif
+ikos-view output.db
 ```
 
-### Analyze pre-compiled bitcode
+To run the analyzer on bitcode you compiled yourself:
 
 ```bash
-# Compile to LLVM bitcode
-clang-20 -c -emit-llvm -g -O0 example.c -o example.bc
-
-# Run the analyzer directly
-ikos-analyzer --display-checks=all example.bc
+clang-20 -c -emit-llvm -g -O0 -Xclang -disable-O0-optnone -D__IKOS__ example.c -o example.bc
+ikos-pp -opt=basic -entry-points=main example.bc -o example.pp.bc
+ikos-analyzer -a=boa,dbz,nullity -d=interval -entry-points=main -proc=inter \
+  --display-checks=all example.pp.bc -o output.db
 ```
 
-### Select specific checkers
+`ikos-analyzer` requires `-a` and `-entry-points`. The complete reference of
+the tools is in [doc/USAGE.md](doc/USAGE.md).
 
-```bash
-ikos --analyses=boa,nullity,dbz example.c
-```
+## Library integration
 
-Results are stored in an SQLite database by default. Use `ikos-report` to view them, or pass `--display-checks=all` for inline output.
-
-## Library Integration
-
-NIKOS can be embedded as a **C++ library** in other LLVM-based tools. Link against the static archives:
-
-- `libikos-ar.a` — Abstract Representation layer
-- `libikos-llvm-to-ar.a` — LLVM IR → AR translation
-
-### CMake example
+The libraries `libikos-ar.a` (Abstract Representation) and
+`libikos-llvm-to-ar.a` (LLVM to AR translation) are installed under `lib/`, with
+their headers under `include/`. A CMake project can use them with:
 
 ```cmake
-set(NIKOS_DIR "${CMAKE_SOURCE_DIR}/../nikos")
-
-target_include_directories(mytool PRIVATE
-  ${NIKOS_DIR}/core/include
-  ${NIKOS_DIR}/ar/include
-  ${NIKOS_DIR}/frontend/llvm/include
-)
-
+set(NIKOS_PREFIX "/path/to/nikos-install")
+target_include_directories(mytool PRIVATE ${NIKOS_PREFIX}/include)
 target_link_libraries(mytool
-  ${NIKOS_DIR}/build/ar/libikos-ar.a
-  ${NIKOS_DIR}/build/frontend/llvm/libikos-llvm-to-ar.a
-)
+  ${NIKOS_PREFIX}/lib/libikos-llvm-to-ar.a
+  ${NIKOS_PREFIX}/lib/libikos-ar.a)
 ```
 
-**Production example:** [Nitpick](https://github.com/alternative-intelligence-cp/nitpick) uses NIKOS for cross-validation between abstract interpretation and SMT solving.
+The analyzer itself is a program, not a library.
 
-## Installation
+## Installation packages
 
-NIKOS v2.0.0 provides multiple installation methods. 
-
-> [!NOTE]
-> **Version Guidance**
-> - **Version 1.0.1:** If you are simply looking for a direct, modernized drop-in replacement for the original NASA IKOS (updated for LLVM 20, opaque pointers, modern C++), use the **v1.0.1** release. We will maintain the 1.0 series with critical bug fixes only, keeping it clean and simple for legacy users wanting no additional bells and whistles.
-> - **Version 2.0.0:** If you want all of our powerful new additions—Taint Analysis, Use-After-Move Detection, Advanced Concurrency Modeling (std::thread), Web APIs, and more—use the **v2.0.0** release. This is the latest release containing all the new goodies built for the Nitpick ecosystem.
-
-### One-line Install Script (Ubuntu 22.04 / 24.04)
+Every tagged release publishes a Debian package for Ubuntu 24.04, built by the
+continuous integration workflow with `packaging/deb/build.sh`. The package
+installs NIKOS under `/opt/nikos`, links the tools into `/usr/bin`, and depends
+on the `clang-20` and `llvm-20` packages of [apt.llvm.org](https://apt.llvm.org).
+`script/install.sh` adds that repository and installs the latest release:
 
 ```bash
-bash <(curl -sSf https://raw.githubusercontent.com/alternative-intelligence-cp/nikos/main/script/install.sh)
+curl -sSfL https://raw.githubusercontent.com/alternative-intelligence-cp/nikos/main/script/install.sh | sudo bash
 ```
 
-With APRON support:
-```bash
-bash <(curl -sSf .../install.sh) --with-apron
-```
+`packaging/rpm/nikos.spec` and `packaging/flatpak/` contain RPM and Flatpak
+recipes, which are not built by the continuous integration. A Docker image can
+be built from the `Dockerfile`; see [doc/DOCKER.md](doc/DOCKER.md).
 
-### Native Packages (.deb / .rpm)
-
-```bash
-# Ubuntu / Debian
-wget https://github.com/alternative-intelligence-cp/nikos/releases/download/v2.0.0/nikos-2.0.0-Linux.deb
-sudo dpkg -i nikos-2.0.0-Linux.deb || sudo apt-get install -f -y
-
-# Fedora / RHEL
-wget https://github.com/alternative-intelligence-cp/nikos/releases/download/v2.0.0/nikos-2.0.0-Linux.rpm
-sudo dnf install -y nikos-2.0.0-Linux.rpm
-```
-
-### Docker
+## Tests
 
 ```bash
-docker build -t nikos:1.0.0 .
-docker run --rm -v $(pwd):/work nikos:1.0.0 -a=boa,nullity -d=interval \
-  -entry-points=main -proc=inter /work/my_program.pp.bc -o /work/results.db
+cd build
+make check
 ```
-See [doc/DOCKER.md](doc/DOCKER.md) for full usage.
 
-### From Source
+`make check` builds the test programs and runs `ctest`; to run the tests in
+parallel, build the `build-core-tests`, `build-frontend-llvm-tests` and
+`build-analyzer-tests` targets, then run `ctest -j$(nproc)`.
 
-See [doc/install/1.0/UBUNTU_22.04.md](doc/install/1.0/UBUNTU_22.04.md) or [doc/install/1.0/UBUNTU_24.04.md](doc/install/1.0/UBUNTU_24.04.md) for step-by-step guides.
+The suite contains the unit tests of the abstract domains, the regression tests
+of the `ikos-pp` passes, the regression tests of `ikos-import` (LLVM assembly
+files whose expected AR is written as FileCheck directives), and the regression
+tests of the analyses. The `ikos-import` tests are documented in
+[doc/LLVM20_AR_CHANGES.md](doc/LLVM20_AR_CHANGES.md); after a change of the
+importer, `script/regen_checks.py` rewrites their expectations from the actual
+output, which must then be reviewed.
 
-## Releases
+## Documentation
 
-| Tag | Milestone |
-|---|---|
-| **`v2.3.1.1`** | **🔧 Patch Release** — CI compatibility fixes for Linux and macOS (pip _internal error & taint_config.json path) |
-| `v2.3.1` | 🔧 Patch Release — Complete LLVM 20 regression test suite fixed (all 162 tests pass); `regen_checks.py` tool; LLVM 14→20 AR changes guide |
-| `v2.3.0` | 🔒 Security & Taint Analysis Expansion — 14/14 taint tests, network/IO sources, POSIX profile |
-| `v2.2.0` | 🧵 Concurrency Checker — Data race & deadlock detection (`pthread_mutex`) |
-| `v2.1.0` | 🧹 Use-After-Free Checker Enhancements — `USE_AFTER_FREE`, `USE_AFTER_RETURN`, `USE_AFTER_MOVE` |
-| `v2.0.1` | 🔧 CI Compatibility — macOS (AppleClang 17) and Linux build fixes |
-| **`v2.0.0`** | **🚀 Version 2.0 Release** — Taint Analysis, Concurrency modeling (`std::thread`, `pthread_once`), Unified API |
-| **`v1.0.1`** | **🔧 Patch Release** — CMake 4.x, Boost 1.90, FindPythonInterp, AppleClang 17 fixes |
-| **`v1.0.0`** | **🚀 Official Production Release** — install.sh, .deb, Docker, RPM, Flatpak, full docs (64/64 tests) |
-| `v0.13.1` | **0.13 Series Final** — install verification, benchmark docs, series close |
-| `v0.13.0` | **APRON Support** — 13 relational abstract domains (64/64 tests passing) |
-| `v0.12.0` | **Production Ready** — 59/59 tests passing, opaque pointer type system fixes, VLA support, `--opt=custom` restored |
-| `v0.6.1` | Checker `llvm::Optional` migration; `operands.cpp` header hygiene |
-| `v0.6.0` | `ikos-pp` LLVM 20 Port (hybrid PassManager) |
-| `v0.5.1` | Automated Z3 SMT Generation |
-| `v0.5.0` | Cross-Validation (IKOS vs Z3) |
-| `v0.4.2` | TUI/GUI Reporting |
-| `v0.4.1` | In-memory Module Ingestion |
-| `v0.4.0` | Dynamic Linking |
-| `v0.3.1` | Type Fidelity (opaque pointers) |
-| `v0.3.0` | AR Factory Audit |
-| `v0.2.3` | Frontend LLVM Compilation (LLVM 20) |
-
-## Troubleshooting
-
-Build failures, LLVM version mismatches, and common runtime issues are covered in **[TROUBLESHOOTING.md](TROUBLESHOOTING.md)**.
-
-### Quick LLVM 20 compile-error reference
-
-| Error message | Fix |
-|---|---|
-| `no member named 'DW_TAG_typedef' in namespace 'llvm::dwarf'` | Add `#include <llvm/BinaryFormat/Dwarf.h>` |
-| `member access into incomplete type 'llvm::GlobalAlias'` | Add `#include <llvm/IR/GlobalAlias.h>` |
-| `no member named 'toString'` on `APInt` | Add `#include <llvm/ADT/SmallString.h>` |
-| `use of undeclared 'gep_type_begin'` | Add `#include <llvm/IR/GetElementPtrTypeIterator.h>` |
-| `'llvm::Optional' is not a member of 'llvm'` | Replace with `std::optional`; `llvm::None` → `std::nullopt` |
-| `initializeXxxPass` linker errors | Remove calls — these passes were deleted in LLVM 17+ |
-
-## Working with the Test Suite
-
-The regression tests in `frontend/llvm/test/regression/import/` validate the AR output of `ikos-import` using LLVM's FileCheck tool. If you are adding tests, updating CHECK lines after an LLVM upgrade, or debugging CI failures, read:
-
-> **[doc/LLVM20_AR_CHANGES.md](doc/LLVM20_AR_CHANGES.md)** — Documents every way the AR output changed between LLVM 14 and LLVM 20: concrete alloca types, struct layout resolution, bitcast elimination rules, SSA renumbering, and more. Also covers how to run the suite locally with the correct LLVM version and how to auto-regenerate CHECK lines.
-
-Key things to know before touching test files:
-
-- The system `ikos-import` may be built against a **different LLVM version** than CI. Always verify with `ikos-import --version`.
-- Use `script/regen_checks.py` to regenerate CHECK lines from actual `ikos-import` output instead of editing by hand:
-  ```bash
-  python3 script/regen_checks.py --batch --failing-only \
-    frontend/llvm/test/regression/import/no_optimization/
-  ```
-- Run the full suite locally before pushing:
-  ```bash
-  cd frontend/llvm/test/regression/import/no_optimization
-  bash runtest --ikos-import /path/to/ikos-import --file-check /path/to/FileCheck
-  ```
+- [doc/USAGE.md](doc/USAGE.md): user guide of the tools, checkers and output database.
+- [doc/OVERVIEW.md](doc/OVERVIEW.md): architecture of the code base.
+- [doc/LLVM20_AR_CHANGES.md](doc/LLVM20_AR_CHANGES.md): how the LLVM 20 port affects the AR and the importer tests.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md): build and run-time issues.
+- [CHANGELOG.md](CHANGELOG.md): release history.
 
 ## Contributing
 
-Contributions are welcome! Whether it's bug reports, new checkers, documentation, or LLVM compatibility patches — feel free to open an issue or pull request.
-
-Please see **[CONTRIBUTING.md](CONTRIBUTING.md)** for guidelines, or check **[CONTRIBUTORS.md](CONTRIBUTORS.md)** to see who has contributed so far.
+Bug reports and pull requests are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md). NIKOS is developed by
+[Alternative Intelligence](https://github.com/alternative-intelligence-cp) and
+is used by the [Nitpick](https://github.com/alternative-intelligence-cp/nitpick)
+verification toolchain.
 
 ## License
 
-NIKOS is released under the **NASA Open Source Agreement (NOSA) version 1.3**, inherited from upstream IKOS. See [LICENSE.txt](LICENSE.txt) for the full text.
+NIKOS is released under the NASA Open Source Agreement (NOSA) version 1.3,
+inherited from IKOS. See [LICENSE.txt](LICENSE.txt).
 
-## Acknowledgements
-
-NIKOS is built on the foundation of [IKOS](https://github.com/NASA-SW-VnV/ikos), originally developed by the **NASA Ames Research Center** Software Verification & Validation team. We are grateful for their pioneering work in applying Abstract Interpretation to real-world software safety.
-
-
----
-
-## Nitpick Ecosystem
-
-This repository is part of the [Nitpick](https://github.com/alternative-intelligence-cp/nitpick) ecosystem. 
-- 🌍 **[Nitpick-Lang Hub](https://github.com/alternative-intelligence-cp/nitpick-lang)** — The central hub connecting all Nitpick projects.
-- 📖 **[Official Web Documentation](https://ai-liberation-platform.org/nitpick/docs/)** — Guides, references, and language specifications.
-- 🛠️ **[Nitpick Compiler](https://github.com/alternative-intelligence-cp/nitpick)** — The core language and toolchain.
+IKOS was developed by the Software Verification and Validation team of the NASA
+Ames Research Center.
