@@ -49,6 +49,8 @@
 
 #include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/TinyPtrVector.h>
+#include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/GetElementPtrTypeIterator.h>
@@ -394,25 +396,27 @@ void FunctionImporter::translate_instruction(
 
 void FunctionImporter::translate_alloca(BasicBlockTranslation* bb_translation,
                                         llvm::AllocaInst* alloca) {
-  // Translate types
-  check_import(alloca->getType()->isPointerTy(),
-               "unexpected type for alloca instruction");
-  
-  // Use getAllocatedType() to get the actual allocated type instead of inferring from opaque pointer
+  // Translate the allocated type
+  //
+  // Use the debug information when available, because llvm types do not
+  // carry signedness. Otherwise, prefer signed integers.
   ar::Type* allocated_type = nullptr;
-  if (alloca->hasName()) {
-    // Try to get type from debug info if available
-    try {
-      allocated_type = _ctx.type_imp->translate_type(alloca->getAllocatedType(), nullptr);
-    } catch (const TypeDebugInfoMismatch&) {}
+  if (ar::Type* var_type = this->infer_type_from_dbg(alloca)) {
+    // The debug information can describe a variable of another type than the
+    // allocation, e.g, a reference bound to a temporary (llvm.dbg.value on the
+    // address of the temporary). Only use it when it matches the allocated
+    // type, otherwise the allocation would be too small or opaque.
+    ar::Type* pointee = ar::cast< ar::PointerType >(var_type)->pointee();
+    if (!ar::isa< ar::OpaqueType >(pointee) &&
+        _ctx.type_imp->match_type(alloca->getAllocatedType(), pointee)) {
+      allocated_type = pointee;
+    }
   }
-  
-  if (!allocated_type) {
-    allocated_type = this->_ctx.type_imp->translate_type(alloca->getAllocatedType(), ar::Signed);
+  if (allocated_type == nullptr) {
+    allocated_type =
+        _ctx.type_imp->translate_type(alloca->getAllocatedType(), ar::Signed);
   }
-  
   auto var_type = ar::PointerType::get(this->_context, allocated_type);
-
 
   // Translate local variable
   ar::LocalVariable* var =
@@ -434,18 +438,31 @@ void FunctionImporter::translate_alloca(BasicBlockTranslation* bb_translation,
 
 void FunctionImporter::translate_store(BasicBlockTranslation* bb_translation,
                                        llvm::StoreInst* store) {
-  // Translate stored value
-  ar::Type* value_type =
-      this->_ctx.type_imp->translate_type(store->getValueOperand()->getType(), ar::Signed);
-  ar::Value* value = this->translate_value(bb_translation,
-                                           store->getValueOperand(),
-                                           value_type);
-
   // Translate pointer
-  ar::PointerType* ptr_type = ar::PointerType::get(this->_context, value->type());
   ar::Value* pointer = this->translate_value(bb_translation,
                                              store->getPointerOperand(),
-                                             ptr_type);
+                                             nullptr);
+  ar::Type* pointee_type =
+      ar::cast< ar::PointerType >(pointer->type())->pointee();
+
+  // Translate stored value
+  //
+  // With opaque pointers, the pointee type is only known when it was recovered
+  // from debug information. When it is known and matches the llvm type of the
+  // stored value, use it as the preferred type of the value. Otherwise, use
+  // the type of the value and cast the pointer.
+  llvm::Value* llvm_value = store->getValueOperand();
+  ar::Value* value = nullptr;
+  if (!pointee_type->is_opaque() &&
+      _ctx.type_imp->match_type(llvm_value->getType(), pointee_type)) {
+    value = this->translate_value(bb_translation, llvm_value, pointee_type);
+  } else {
+    value = this->translate_value(bb_translation, llvm_value, nullptr);
+    pointer = this->translate_value(bb_translation,
+                                    store->getPointerOperand(),
+                                    ar::PointerType::get(this->_context,
+                                                         value->type()));
+  }
 
   auto stmt = ar::Store::create(pointer,
                                 value,
@@ -468,11 +485,10 @@ void FunctionImporter::translate_load(BasicBlockTranslation* bb_translation,
                                              load->getPointerOperand(),
                                              ptr_type);
 
-  auto stmt =
-      ar::Load::create(var,
-                       pointer,
-                       load->getAlign().value(),
-                       load->isVolatile());
+  auto stmt = ar::Load::create(var,
+                               pointer,
+                               load->getAlign().value(),
+                               load->isVolatile());
   stmt->set_frontend< llvm::Value >(load);
   bb_translation->add_statement(std::move(stmt));
 }
@@ -534,13 +550,14 @@ void FunctionImporter::translate_intrinsic_call(
     ar::Value* length =
         this->translate_value(bb_translation, memcpy->getLength(), size_ty);
 
-    auto stmt = ar::MemoryCopy::create(this->_bundle,
-                                       dest,
-                                       src,
-                                       length,
-                                       memcpy->getDestAlign().valueOrOne().value(),
-                                       memcpy->getSourceAlign().valueOrOne().value(),
-                                       memcpy->isVolatile());
+    auto stmt =
+        ar::MemoryCopy::create(this->_bundle,
+                               dest,
+                               src,
+                               length,
+                               memcpy->getDestAlign().valueOrOne().value(),
+                               memcpy->getSourceAlign().valueOrOne().value(),
+                               memcpy->isVolatile());
     stmt->set_frontend< llvm::Value >(memcpy);
     bb_translation->add_statement(std::move(stmt));
   } else if (auto memmove = llvm::dyn_cast< llvm::MemMoveInst >(call)) {
@@ -555,13 +572,14 @@ void FunctionImporter::translate_intrinsic_call(
     ar::Value* length =
         this->translate_value(bb_translation, memmove->getLength(), size_ty);
 
-    auto stmt = ar::MemoryMove::create(this->_bundle,
-                                       dest,
-                                       src,
-                                       length,
-                                       memmove->getDestAlign().valueOrOne().value(),
-                                       memmove->getSourceAlign().valueOrOne().value(),
-                                       memmove->isVolatile());
+    auto stmt =
+        ar::MemoryMove::create(this->_bundle,
+                               dest,
+                               src,
+                               length,
+                               memmove->getDestAlign().valueOrOne().value(),
+                               memmove->getSourceAlign().valueOrOne().value(),
+                               memmove->isVolatile());
     stmt->set_frontend< llvm::Value >(memmove);
     bb_translation->add_statement(std::move(stmt));
   } else if (auto memset = llvm::dyn_cast< llvm::MemSetInst >(call)) {
@@ -575,12 +593,13 @@ void FunctionImporter::translate_intrinsic_call(
     ar::Value* length =
         this->translate_value(bb_translation, memset->getLength(), size_ty);
 
-    auto stmt = ar::MemorySet::create(this->_bundle,
-                                      dest,
-                                      value,
-                                      length,
-                                      memset->getDestAlign().valueOrOne().value(),
-                                      memset->isVolatile());
+    auto stmt =
+        ar::MemorySet::create(this->_bundle,
+                              dest,
+                              value,
+                              length,
+                              memset->getDestAlign().valueOrOne().value(),
+                              memset->isVolatile());
     stmt->set_frontend< llvm::Value >(memset);
     bb_translation->add_statement(std::move(stmt));
   } else if (call->getIntrinsicID() == llvm::Intrinsic::vastart) {
@@ -671,18 +690,31 @@ void FunctionImporter::translate_call_helper(
     bool force_return_cast,
     bool force_args_cast,
     CreateStmtFun create_stmt) {
-  // Extract LLVM function type
-  llvm::FunctionType* llvm_fun_type = call->getFunctionType();
-  // Translate to AR function type
-  ar::Type* ar_fun_type_base = this->_ctx.type_imp->translate_type(llvm_fun_type, ar::Signed);
-  auto fun_type = ar::cast< ar::FunctionType >(ar_fun_type_base);
-  
-  // Create expected pointer type
-  ar::PointerType* expected_called_type = ar::PointerType::get(this->_context, fun_type);
-
   // Translate called value
+  //
+  // With opaque pointers, the called operand does not carry a function type.
+  // For a direct call, use the type of the callee: it carries the signedness
+  // recovered from debug information. Otherwise (call through a function
+  // pointer, or mismatch between the callee and the call site), use the
+  // function type of the call site and cast the called value.
+  llvm::Value* called_operand = call->getCalledOperand();
   ar::Value* called =
-      this->translate_value(bb_translation, call->getCalledOperand(), expected_called_type);
+      this->translate_value(bb_translation, called_operand, nullptr);
+  auto called_type = ar::cast< ar::PointerType >(called->type());
+  ar::FunctionType* fun_type = nullptr;
+
+  if (called_type->pointee()->is_function() &&
+      _ctx.type_imp->match_type(call->getFunctionType(),
+                                called_type->pointee())) {
+    fun_type = ar::cast< ar::FunctionType >(called_type->pointee());
+  } else {
+    fun_type = ar::cast< ar::FunctionType >(
+        _ctx.type_imp->translate_type(call->getFunctionType(), ar::Signed));
+    called =
+        this->translate_value(bb_translation,
+                              called_operand,
+                              ar::PointerType::get(this->_context, fun_type));
+  }
 
   const bool has_return_value = !call->getType()->isVoidTy();
 
@@ -914,12 +946,8 @@ void FunctionImporter::translate_getelementptr(
   this->mark_variable_mapping(gep, var);
 
   // Translate base
-  ar::Type* preferred_type = nullptr;
-  if (llvm::Type* source_element_type = gep->getSourceElementType()) {
-    preferred_type = ar::PointerType::get(this->_context, this->_ctx.type_imp->translate_type(source_element_type, ar::Signed));
-  }
   ar::Value* pointer =
-      this->translate_value(bb_translation, gep->getPointerOperand(), preferred_type);
+      this->translate_value(bb_translation, gep->getPointerOperand(), nullptr);
 
   // Translate operands
   std::vector< ar::PointerShift::Term > terms;
@@ -941,7 +969,8 @@ void FunctionImporter::translate_getelementptr(
                       std::numeric_limits< unsigned >::max());
       auto uint_value = static_cast< unsigned >(value.getZExtValue());
       uint64_t offset = this->_llvm_data_layout.getStructLayout(struct_type)
-                            ->getElementOffset(uint_value).getFixedValue();
+                            ->getElementOffset(uint_value)
+                            .getFixedValue();
 
       ar::IntegerConstant* ar_op =
           ar::IntegerConstant::get(this->_context,
@@ -956,7 +985,8 @@ void FunctionImporter::translate_getelementptr(
     } else {
       // Shift in a sequential type
       uint64_t size =
-          this->_llvm_data_layout.getTypeAllocSize(it.getIndexedType()).getFixedValue();
+          this->_llvm_data_layout.getTypeAllocSize(it.getIndexedType())
+              .getFixedValue();
       ar::Type* op_preferred_type =
           llvm::isa< llvm::Constant >(op)
               ? _ctx.type_imp->translate_type(op->getType(), ar::Signed)
@@ -1465,13 +1495,14 @@ void FunctionImporter::translate_phi(BasicBlockTranslation* /*bb_translation*/,
 }
 
 static bool is_valid_bitcast(ar::Type* from, ar::Type* to) {
-  // LLVM 20 opaque pointers: the type inference often produces
-  // opaque types when pointer pointee types are unknown.
-  // Allow bitcasts involving opaque types.
+  // With opaque pointers, the pointee type of a pointer is not always known,
+  // in which case it is translated to an opaque type.
   if (from->is_opaque() || to->is_opaque()) {
     return true;
   }
-  // Allow bitcasts between structs (e.g. identical layouts but different Type instances)
+  // Structures with the same layout can be translated to distinct ar types,
+  // for instance when one comes from debug information and the other from the
+  // llvm type.
   if (from->is_struct() && to->is_struct()) {
     return true;
   }
@@ -1582,7 +1613,8 @@ ar::IntegerConstant* FunctionImporter::translate_indexes(
 
     if (auto struct_type = llvm::dyn_cast< llvm::StructType >(indexed_type)) {
       offset += this->_llvm_data_layout.getStructLayout(struct_type)
-                    ->getElementOffset(idx).getFixedValue();
+                    ->getElementOffset(idx)
+                    .getFixedValue();
     } else if (auto array_type =
                    llvm::dyn_cast< llvm::ArrayType >(indexed_type)) {
       ar::ZNumber element_size(
@@ -1922,7 +1954,10 @@ ar::Type* FunctionImporter::infer_type(llvm::Value* value) {
       continue;
     }
 
-    if (value->getType()->isPointerTy() != hint.type->is_pointer()) {
+    // With opaque pointers, a pointer can be used with a value of a type
+    // unrelated to its pointee type (e.g, a store of the first field of a
+    // structure through a pointer on the structure). Ignore such hints.
+    if (!_ctx.type_imp->match_type(value->getType(), hint.type)) {
       continue;
     }
 
@@ -1942,20 +1977,67 @@ ar::Type* FunctionImporter::infer_type(llvm::Value* value) {
   }
 }
 
+/// \brief Return the element type of the debug info of a variable-length
+/// array, or nullptr
+///
+/// A variable-length array is translated into `alloca T, i64 %n`, and its
+/// debug info is an array type with non-constant dimensions.
+static llvm::DIType* vla_element_di_type(llvm::DIType* di_type) {
+  auto array_type = llvm::dyn_cast_or_null< llvm::DICompositeType >(di_type);
+  if (array_type == nullptr ||
+      array_type->getTag() != llvm::dwarf::DW_TAG_array_type ||
+      array_type->getRawElements() == nullptr) {
+    return nullptr;
+  }
+
+  llvm::DINodeArray di_elements = array_type->getElements();
+  if (di_elements.size() == 0) {
+    return nullptr;
+  }
+  for (llvm::DINode* di_element : di_elements) {
+    auto subrange = llvm::dyn_cast< llvm::DISubrange >(di_element);
+    if (subrange == nullptr ||
+        llvm::isa< llvm::ConstantInt* >(subrange->getCount())) {
+      return nullptr; // constant dimension
+    }
+  }
+
+  return llvm::cast_or_null< llvm::DIType >(array_type->getRawBaseType());
+}
+
+/// \brief Add the names of the variable and of the function to the message of
+/// a debug info mismatch error
+static TypeDebugInfoMismatch add_variable_context(
+    const TypeDebugInfoMismatch& e,
+    llvm::DILocalVariable* di_var,
+    llvm::Function* fun) {
+  std::string msg = e.what();
+  msg += " (variable '";
+  msg += di_var->getName().str();
+  msg += "' of function '";
+  msg += fun->getName().str();
+  msg += "')";
+  return TypeDebugInfoMismatch(msg);
+}
+
 ar::Type* FunctionImporter::infer_type_from_dbg(llvm::Value* value) {
-  // Check for llvm.dbg.declare and llvm.dbg.addr
+  // Check for llvm.dbg.declare
+  //
+  // Only llvm.dbg.declare describes the allocated variable. A llvm.dbg.value
+  // on the address of the alloca describes another variable (e.g, a pointer
+  // on the first element of an array).
   if (auto alloca = llvm::dyn_cast< llvm::AllocaInst >(value)) {
-    llvm::SmallVector< llvm::DbgVariableIntrinsic*, 1 > dbg_addrs;
-    llvm::findDbgUsers(dbg_addrs, alloca);
-    auto dbg_addr =
-        std::find_if(dbg_addrs.begin(),
-                     dbg_addrs.end(),
-                     [](llvm::DbgVariableIntrinsic* dbg) {
+    llvm::TinyPtrVector< llvm::DbgDeclareInst* > dbg_declares =
+        llvm::findDbgDeclares(alloca);
+    auto dbg_declare =
+        std::find_if(dbg_declares.begin(),
+                     dbg_declares.end(),
+                     [](llvm::DbgDeclareInst* dbg) {
                        return dbg->getExpression()->getNumElements() == 0;
                      });
 
-    if (dbg_addr != dbg_addrs.end()) {
-      llvm::DILocalVariable* di_var = (*dbg_addr)->getVariable();
+    if (dbg_declare != dbg_declares.end()) {
+      llvm::DILocalVariable* di_var = (*dbg_declare)->getVariable();
       auto di_type = llvm::cast_or_null< llvm::DIType >(di_var->getRawType());
 
       if (!alloca->isArrayAllocation()) {
@@ -1964,19 +2046,24 @@ ar::Type* FunctionImporter::infer_type_from_dbg(llvm::Value* value) {
               _ctx.type_imp->translate_type(alloca->getAllocatedType(),
                                             di_type);
           return ar::PointerType::get(this->_context, pointee);
-        } catch (const TypeDebugInfoMismatch&) {
+        } catch (const TypeDebugInfoMismatch& e) {
           if (!this->_allow_debug_info_mismatch) {
-            throw;
+            throw add_variable_context(e, di_var, this->_llvm_fun);
           }
         }
-      } else {
+      } else if (llvm::DIType* di_element_type = vla_element_di_type(di_type)) {
+        // Variable-length array: the debug info is an array type with
+        // non-constant dimensions, which cannot be matched with the llvm
+        // type. Translate the element type instead.
         try {
-          return _ctx.type_imp->translate_type(alloca->getType(), di_type);
-        } catch (const TypeDebugInfoMismatch&) {
-          // LLVM 20: VLAs cause inherent type mismatches between
-          // debug info (array type) and LLVM IR (element pointer).
-          // Always catch this for array allocations, regardless of
-          // _allow_debug_info_mismatch setting.
+          ar::Type* element =
+              _ctx.type_imp->translate_type(alloca->getAllocatedType(),
+                                            di_element_type);
+          return ar::PointerType::get(this->_context, element);
+        } catch (const TypeDebugInfoMismatch& e) {
+          if (!this->_allow_debug_info_mismatch) {
+            throw add_variable_context(e, di_var, this->_llvm_fun);
+          }
         }
       }
     }
@@ -1999,9 +2086,9 @@ ar::Type* FunctionImporter::infer_type_from_dbg(llvm::Value* value) {
 
       try {
         return _ctx.type_imp->translate_type(value->getType(), di_type);
-      } catch (const TypeDebugInfoMismatch&) {
+      } catch (const TypeDebugInfoMismatch& e) {
         if (!this->_allow_debug_info_mismatch) {
-          throw;
+          throw add_variable_context(e, di_var, this->_llvm_fun);
         }
         if (auto alloca = llvm::dyn_cast< llvm::AllocaInst >(value)) {
           try {
@@ -2019,6 +2106,58 @@ ar::Type* FunctionImporter::infer_type_from_dbg(llvm::Value* value) {
   return nullptr;
 }
 
+ar::Type* FunctionImporter::infer_gep_element_type(
+    llvm::GetElementPtrInst* gep) {
+  // Type of the base pointer
+  TypeHint hint = this->infer_type_hint_operand(gep->getPointerOperand());
+  if (hint.ignore() || !hint.type->is_pointer()) {
+    return nullptr;
+  }
+  ar::Type* current = ar::cast< ar::PointerType >(hint.type)->pointee();
+  if (current->is_opaque() ||
+      !_ctx.type_imp->match_type(gep->getSourceElementType(), current)) {
+    return nullptr;
+  }
+
+  // Follow the indexes, the first one steps over the base pointer
+  auto it = llvm::gep_type_begin(gep);
+  auto et = llvm::gep_type_end(gep);
+  for (++it; it != et; ++it) {
+    if (llvm::StructType* struct_type = it.getStructTypeOrNull()) {
+      auto field_index = llvm::cast< llvm::ConstantInt >(it.getOperand());
+      if (!current->is_struct() || field_index->getValue().getBitWidth() > 64) {
+        return nullptr;
+      }
+      uint64_t offset = this->_llvm_data_layout.getStructLayout(struct_type)
+                            ->getElementOffset(static_cast< unsigned >(
+                                field_index->getZExtValue()))
+                            .getFixedValue();
+      auto ar_struct_type = ar::cast< ar::StructType >(current);
+      auto field = std::find_if(ar_struct_type->field_begin(),
+                                ar_struct_type->field_end(),
+                                [&](const ar::StructType::Field& f) {
+                                  return f.offset == ar::ZNumber(offset);
+                                });
+      if (field == ar_struct_type->field_end()) {
+        return nullptr;
+      }
+      current = field->type;
+    } else if (current->is_array()) {
+      current = ar::cast< ar::ArrayType >(current)->element_type();
+    } else if (current->is_vector()) {
+      current = ar::cast< ar::VectorType >(current)->element_type();
+    } else {
+      return nullptr;
+    }
+  }
+
+  if (current->is_opaque() ||
+      !_ctx.type_imp->match_type(gep->getResultElementType(), current)) {
+    return nullptr;
+  }
+  return current;
+}
+
 ar::Type* FunctionImporter::infer_default_type(llvm::Value* value) {
   // No hints were found
   // Fallback to translate_type() and prefer signed integers
@@ -2029,6 +2168,41 @@ ar::Type* FunctionImporter::infer_default_type(llvm::Value* value) {
     llvm::Value* called = unalias(call->getCalledOperand());
     if (auto fun = llvm::dyn_cast< llvm::Function >(called)) {
       return _ctx.bundle_imp->translate_function(fun)->type()->return_type();
+    }
+  } else if (auto gep = llvm::dyn_cast< llvm::GetElementPtrInst >(value)) {
+    // With opaque pointers, the result type does not carry the pointee type.
+    // Use the type of the indexed element, preferably from the type of the
+    // base pointer (which carries signedness and pointee types).
+    if (gep->getType()->isPointerTy()) {
+      if (ar::Type* element_type = this->infer_gep_element_type(gep)) {
+        return ar::PointerType::get(this->_context, element_type);
+      }
+      return ar::PointerType::
+          get(this->_context,
+              _ctx.type_imp->translate_type(gep->getResultElementType(),
+                                            ar::Signed));
+    }
+  } else if (auto load = llvm::dyn_cast< llvm::LoadInst >(value)) {
+    // With opaque pointers, the type of a loaded pointer is not known.
+    // Use the pointee type of the pointer operand.
+    if (load->getType()->isPointerTy()) {
+      TypeHint hint = this->infer_type_hint_operand(load->getPointerOperand());
+      if (!hint.ignore() && hint.type->is_pointer()) {
+        ar::Type* pointee = ar::cast< ar::PointerType >(hint.type)->pointee();
+        if (pointee->is_pointer()) {
+          return pointee;
+        }
+      }
+    }
+  } else if (auto bitcast = llvm::dyn_cast< llvm::BitCastInst >(value)) {
+    // With opaque pointers, a bitcast between pointers does not carry a type.
+    // Use the type of the operand.
+    if (bitcast->getType()->isPointerTy() &&
+        bitcast->getSrcTy()->isPointerTy()) {
+      TypeHint hint = this->infer_type_hint_operand(bitcast->getOperand(0));
+      if (!hint.ignore()) {
+        return hint.type;
+      }
     }
   } else if (auto cast = llvm::dyn_cast< llvm::CastInst >(value)) {
     preferred = (cast->getOpcode() == llvm::Instruction::ZExt ||
@@ -2115,12 +2289,22 @@ FunctionImporter::TypeHint FunctionImporter::infer_type_hint_use_store(
     // value is the stored value
     TypeHint hint = this->infer_type_hint_operand(store->getPointerOperand());
     if (!hint.ignore()) {
-      hint.type = ar::cast< ar::PointerType >(hint.type)->pointee();
+      ar::Type* pointee = ar::cast< ar::PointerType >(hint.type)->pointee();
+      if (pointee->is_opaque()) {
+        return {}; // unknown pointee type, no hint
+      }
+      hint.type = pointee;
     }
     return hint;
   } else if (use.getOperandNo() == 1) {
     // value is the pointer operand
-    TypeHint hint = this->infer_type_hint_operand(store->getValueOperand());
+    llvm::Value* stored = store->getValueOperand();
+    TypeHint hint = this->infer_type_hint_operand(stored);
+    if (hint.ignore() && !stored->getType()->isPointerTy()) {
+      // With opaque pointers, the llvm type of the stored value is the only
+      // information on the pointee type.
+      hint = {_ctx.type_imp->translate_type(stored->getType(), ar::Signed), 1};
+    }
     if (!hint.ignore()) {
       hint.type = ar::PointerType::get(this->_context, hint.type);
     }
@@ -2134,6 +2318,11 @@ FunctionImporter::TypeHint FunctionImporter::infer_type_hint_use_load(
     llvm::Use& /*use*/, llvm::LoadInst* load) {
   // value is the pointer operand
   TypeHint hint = this->infer_type_hint_operand(load);
+  if (hint.ignore() && !load->getType()->isPointerTy()) {
+    // The load is not translated yet. With opaque pointers, the llvm type of
+    // the loaded value is the only information on the pointee type.
+    hint = {_ctx.type_imp->translate_type(load->getType(), ar::Signed), 1};
+  }
   if (!hint.ignore()) {
     hint.type = ar::PointerType::get(this->_context, hint.type);
   }

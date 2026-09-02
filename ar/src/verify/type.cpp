@@ -273,8 +273,8 @@ private:
         ++it;
         Type* second_ty = it->type;
         bool first_ok =
-            first_ty == PointerType::get(s->context(),
-                                         IntegerType::si8(s->context()));
+            first_ty ==
+            PointerType::get(s->context(), IntegerType::si8(s->context()));
         // LLVM 20 opaque pointers: also accept opaque* as first field
         if (!first_ok && first_ty->is_pointer()) {
           auto ptr_ty = cast< PointerType >(first_ty);
@@ -614,7 +614,8 @@ public:
       return false;
     }
     auto ptr_operand_ty = cast< PointerType >(operand_ty);
-    // LLVM 20 opaque pointers: allow load from opaque* regardless of result type
+    // LLVM 20 opaque pointers: allow load from opaque* regardless of result
+    // type
     if (ptr_operand_ty->pointee()->is_opaque()) {
       return true;
     }
@@ -804,7 +805,9 @@ bool TypeVerifier::is_valid_call(ar::CallBase* call, ar::FunctionType* fun_ty) {
   if (fun_ty->return_type()->is_void() && call->has_result()) {
     return false;
   } else if (!fun_ty->return_type()->is_void() && call->has_result() &&
-             call->result()->type() != fun_ty->return_type()) {
+             call->result()->type() != fun_ty->return_type() &&
+             !TypeVerifier::is_implicit_bitcast(call->result()->type(),
+                                                fun_ty->return_type())) {
     return false;
   }
 

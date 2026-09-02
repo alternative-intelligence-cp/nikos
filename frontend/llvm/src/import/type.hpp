@@ -47,6 +47,11 @@
 
 #include <boost/container/flat_set.hpp>
 
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/IR/DebugInfoMetadata.h>
@@ -212,16 +217,25 @@ private:
   // discarded.
   llvm::DenseMap< std::pair< llvm::Type*, llvm::DIType* >, ar::Type* > _map;
 
+  // Identified structure types of the module, by name without the ".<n>"
+  // suffix (e.g, "struct.Foo" for "struct.Foo", "struct.Foo.0", ...), shared
+  // with the child importers
+  using StructTypesByName =
+      std::unordered_map< std::string, std::vector< llvm::StructType* > >;
+  std::shared_ptr< const StructTypesByName > _struct_types;
+
 private:
   /// \brief Private constructor
-  TypeWithDebugInfoImporter(ar::Context& context,
-                            const llvm::DataLayout& llvm_data_layout,
-                            const ar::DataLayout& ar_data_layout,
-                            bool is_c,
-                            bool is_cpp,
-                            unsigned translation_depth,
-                            TypeWithSignImporter& type_sign_imp,
-                            const TypeWithDebugInfoImporter* parent);
+  TypeWithDebugInfoImporter(
+      ar::Context& context,
+      const llvm::DataLayout& llvm_data_layout,
+      const ar::DataLayout& ar_data_layout,
+      bool is_c,
+      bool is_cpp,
+      unsigned translation_depth,
+      TypeWithSignImporter& type_sign_imp,
+      const TypeWithDebugInfoImporter* parent,
+      std::shared_ptr< const StructTypesByName > struct_types);
 
 public:
   /// \brief Public constructor
@@ -287,12 +301,65 @@ private:
   /// \brief Translate (llvm::DIDerivedType*, llvm::Type*) into an ar::Type
   ar::Type* translate_qualified_di_type(llvm::DIDerivedType*, llvm::Type*);
 
+  /// \brief Translate (llvm::DIDerivedType* with ptr_to_member tag,
+  /// llvm::Type*) into an ar::Type
+  ar::Type* translate_ptr_to_member_di_type(llvm::DIDerivedType*, llvm::Type*);
+
   /// \brief Translate (llvm::DIDerivedType*, llvm::Type*) into ar::PointerType
   ar::PointerType* translate_pointer_di_type(llvm::DIDerivedType*, llvm::Type*);
 
   /// \brief Translate (llvm::DIDerivedType*, llvm::Type*) into ar::PointerType
   ar::PointerType* translate_reference_di_type(llvm::DIDerivedType*,
                                                llvm::Type*);
+
+  /// \brief Translate the pointee of a pointer or reference debug info type
+  ///
+  /// With opaque pointers (LLVM >= 15), the llvm pointer type does not carry
+  /// the pointee type. The pointee type is recovered from the debug info when
+  /// its layout can be reconstructed (see synthesize_llvm_type()). Otherwise,
+  /// this returns an ar::OpaqueType.
+  ar::Type* translate_pointee_di_type(llvm::LLVMContext& ctx,
+                                      llvm::DIType* di_pointee_type);
+
+  /// \brief Build a llvm::Type with the same layout as the given debug info
+  /// type, or return nullptr if the layout cannot be reconstructed
+  ///
+  /// The name hint is the name of the enclosing typedef, used to find the llvm
+  /// structure type of an anonymous structure (e.g, `typedef struct {} foo_t`).
+  llvm::Type* synthesize_llvm_type(
+      llvm::LLVMContext& ctx,
+      llvm::DIType* di_type,
+      unsigned depth,
+      llvm::StringRef name_hint = llvm::StringRef());
+
+  /// \brief Build the llvm::Type candidates with the same layout as the given
+  /// debug info type
+  ///
+  /// A class or structure can correspond to several llvm structure types
+  /// (e.g, the instantiations of a class template), see
+  /// llvm_struct_type_candidates().
+  void synthesize_llvm_types(llvm::LLVMContext& ctx,
+                             llvm::DIType* di_type,
+                             llvm::SmallVectorImpl< llvm::Type* >& candidates);
+
+  /// \brief Find the llvm structure types that can correspond to the given
+  /// class, structure or union, by name and size
+  ///
+  /// Clang names the llvm structure types "struct.<name>", "class.<name>" or
+  /// "union.<name>", where <name> is the qualified name without template
+  /// arguments. Types with the same name (e.g, the instantiations of a class
+  /// template) get a ".<n>" suffix, where <n> is a counter shared by all the
+  /// types of the module.
+  void llvm_struct_type_candidates(
+      llvm::LLVMContext& ctx,
+      llvm::DICompositeType* di_type,
+      llvm::StringRef name_hint,
+      llvm::SmallVectorImpl< llvm::Type* >& candidates);
+
+  /// \brief Build a llvm floating point type of the given bit-width, or
+  /// return nullptr
+  llvm::Type* synthesize_llvm_float_type(llvm::LLVMContext& ctx,
+                                         uint64_t size_in_bits);
 
   /// \brief Translate (llvm::DICompositeType*, llvm::Type*) into an ar::Type
   ar::Type* translate_composite_di_type(llvm::DICompositeType*, llvm::Type*);
@@ -310,7 +377,9 @@ private:
   ar::Type* translate_enum_di_type(llvm::DICompositeType*, llvm::Type*);
 
   /// \brief Translate (llvm::DISubroutineType*, llvm::Type*) into an ar::Type
-  ar::Type* translate_subroutine_di_type(llvm::DISubroutineType*, llvm::Type*, llvm::Function* = nullptr);
+  ar::Type* translate_subroutine_di_type(llvm::DISubroutineType*,
+                                         llvm::Type*,
+                                         llvm::Function* = nullptr);
 
 public:
   /// \brief Translate a llvm::Function's type with debug info into an ar::Type*

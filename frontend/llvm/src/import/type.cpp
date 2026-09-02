@@ -49,8 +49,18 @@
 
 #include <ikos/frontend/llvm/import/exception.hpp>
 
-#include "type.hpp"
+#include <algorithm>
+#include <cstddef>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <llvm/ADT/SmallVector.h>
+
 #include <llvm/BinaryFormat/Dwarf.h>
+
+#include "type.hpp"
 
 #ifdef __GLIBCXX__
 // Fix for libstdc++, see https://bugs.llvm.org/show_bug.cgi?id=35755
@@ -253,7 +263,8 @@ ar::Type* TypeWithSignImporter::translate_struct_type(
 
   for (unsigned i = 0; i < struct_type->getNumElements(); i++) {
     llvm::Type* element_type = struct_type->getElementType(i);
-    uint64_t element_offset = struct_layout->getElementOffset(i).getFixedValue();
+    uint64_t element_offset =
+        struct_layout->getElementOffset(i).getFixedValue();
     ar::Type* ar_element_type = this->translate_type(element_type, preferred);
     ar_layout.push_back({ar::ZNumber(element_offset), ar_element_type});
   }
@@ -297,7 +308,8 @@ TypeWithDebugInfoImporter::TypeWithDebugInfoImporter(
     bool is_cpp,
     unsigned translation_depth,
     TypeWithSignImporter& type_sign_imp,
-    const TypeWithDebugInfoImporter* parent)
+    const TypeWithDebugInfoImporter* parent,
+    std::shared_ptr< const StructTypesByName > struct_types)
     : _context(context),
       _llvm_data_layout(llvm_data_layout),
       _ar_data_layout(ar_data_layout),
@@ -305,7 +317,8 @@ TypeWithDebugInfoImporter::TypeWithDebugInfoImporter(
       _is_cpp(is_cpp),
       _translation_depth(translation_depth),
       _type_sign_imp(type_sign_imp),
-      _parent(parent) {}
+      _parent(parent),
+      _struct_types(std::move(struct_types)) {}
 
 TypeWithDebugInfoImporter::TypeWithDebugInfoImporter(
     ImportContext& ctx, TypeWithSignImporter& type_sign_imp)
@@ -315,6 +328,32 @@ TypeWithDebugInfoImporter::TypeWithDebugInfoImporter(
       _translation_depth(0),
       _type_sign_imp(type_sign_imp),
       _parent(nullptr) {
+  // Index the identified structure types by name, without the ".<n>" suffix
+  auto struct_types = std::make_shared< StructTypesByName >();
+  for (llvm::StructType* struct_type : ctx.module.getIdentifiedStructTypes()) {
+    llvm::StringRef st_name = struct_type->getName();
+    llvm::StringRef base = st_name;
+    std::size_t dot = st_name.rfind('.');
+    if (dot != llvm::StringRef::npos && dot + 1 < st_name.size() &&
+        std::all_of(st_name.begin() + static_cast< std::ptrdiff_t >(dot) + 1,
+                    st_name.end(),
+                    [](char c) { return c >= '0' && c <= '9'; })) {
+      base = st_name.substr(0, dot);
+    }
+    (*struct_types)[base.str()].push_back(struct_type);
+  }
+  // Try the type without suffix first, then by increasing suffix
+  for (auto& entry : *struct_types) {
+    std::stable_sort(entry.second.begin(),
+                     entry.second.end(),
+                     [](llvm::StructType* a, llvm::StructType* b) {
+                       return a->getName().size() < b->getName().size() ||
+                              (a->getName().size() == b->getName().size() &&
+                               a->getName() < b->getName());
+                     });
+  }
+  this->_struct_types = std::move(struct_types);
+
   // Get all source languages
   llvm::SmallSet< llvm::dwarf::SourceLanguage, 2 > languages;
 
@@ -389,7 +428,8 @@ TypeWithDebugInfoImporter TypeWithDebugInfoImporter::fork() const {
                                    this->_is_cpp,
                                    this->_translation_depth + 1,
                                    this->_type_sign_imp,
-                                   this);
+                                   this,
+                                   this->_struct_types);
 }
 
 void TypeWithDebugInfoImporter::join(const TypeWithDebugInfoImporter& imp) {
@@ -576,9 +616,10 @@ ar::Type* TypeWithDebugInfoImporter::translate_derived_di_type(
       di_type->getTag() == dwarf::DW_TAG_const_type ||
       di_type->getTag() == dwarf::DW_TAG_volatile_type ||
       di_type->getTag() == dwarf::DW_TAG_restrict_type ||
-      di_type->getTag() == dwarf::DW_TAG_atomic_type ||
-      di_type->getTag() == dwarf::DW_TAG_ptr_to_member_type) {
+      di_type->getTag() == dwarf::DW_TAG_atomic_type) {
     return this->translate_qualified_di_type(di_type, type);
+  } else if (di_type->getTag() == dwarf::DW_TAG_ptr_to_member_type) {
+    return this->translate_ptr_to_member_di_type(di_type, type);
   } else if (di_type->getTag() == dwarf::DW_TAG_pointer_type) {
     return this->translate_pointer_di_type(di_type, type);
   } else if (di_type->getTag() == dwarf::DW_TAG_reference_type ||
@@ -599,6 +640,20 @@ ar::Type* TypeWithDebugInfoImporter::translate_qualified_di_type(
   return ar_type;
 }
 
+ar::Type* TypeWithDebugInfoImporter::translate_ptr_to_member_di_type(
+    llvm::DIDerivedType* di_type, llvm::Type* type) {
+  // Pointers to members have no equivalent in AR. In the Itanium ABI, a
+  // pointer to a data member is an offset, and a pointer to a member function
+  // is a pair {pointer, this-adjustment}. Use the llvm type.
+  check_match(type->isSized() && this->_llvm_data_layout.getTypeSizeInBits(
+                                     type) == di_type->getSizeInBits(),
+              "llvm DIDerivedType with ptr_to_member tag and llvm type have a "
+              "different bit-width");
+  ar::Type* ar_type = this->_type_sign_imp.translate_type(type, ar::Signed);
+  this->store_translation(type, di_type, ar_type);
+  return ar_type;
+}
+
 ar::PointerType* TypeWithDebugInfoImporter::translate_pointer_di_type(
     llvm::DIDerivedType* di_type, llvm::Type* type) {
   check_match(type->isPointerTy(),
@@ -611,8 +666,8 @@ ar::PointerType* TypeWithDebugInfoImporter::translate_pointer_di_type(
   auto di_pointee_type =
       llvm::cast_or_null< llvm::DIType >(di_type->getRawBaseType());
 
-  // LLVM 15+ pointers are opaque, fallback to ar::OpaqueType
-  ar::Type* ar_pointee_type = ar::OpaqueType::create(this->_context);
+  ar::Type* ar_pointee_type =
+      this->translate_pointee_di_type(di_type->getContext(), di_pointee_type);
   ar::PointerType* ar_type =
       ar::PointerType::get(this->_context, ar_pointee_type);
   this->store_translation(type, di_type, ar_type);
@@ -632,12 +687,446 @@ ar::PointerType* TypeWithDebugInfoImporter::translate_reference_di_type(
   auto di_referred_type =
       llvm::cast_or_null< llvm::DIType >(di_type->getRawBaseType());
 
-  // LLVM 15+ pointers are opaque, fallback to ar::OpaqueType
-  ar::Type* ar_pointee_type = ar::OpaqueType::create(this->_context);
+  ar::Type* ar_pointee_type =
+      this->translate_pointee_di_type(di_type->getContext(), di_referred_type);
   ar::PointerType* ar_type =
       ar::PointerType::get(this->_context, ar_pointee_type);
   this->store_translation(type, di_type, ar_type);
   return ar_type;
+}
+
+/// \brief Return true if the debug info type is an aggregate (structure,
+/// class, union or array), ignoring typedefs and qualifiers
+static bool is_aggregate_di_type(llvm::DIType* di_type) {
+  while (auto derived_type =
+             llvm::dyn_cast_or_null< llvm::DIDerivedType >(di_type)) {
+    if (derived_type->getTag() == dwarf::DW_TAG_typedef ||
+        derived_type->getTag() == dwarf::DW_TAG_const_type ||
+        derived_type->getTag() == dwarf::DW_TAG_volatile_type ||
+        derived_type->getTag() == dwarf::DW_TAG_restrict_type ||
+        derived_type->getTag() == dwarf::DW_TAG_atomic_type) {
+      di_type = derived_type->getBaseType();
+    } else {
+      return false;
+    }
+  }
+  if (auto basic_type = llvm::dyn_cast_or_null< llvm::DIBasicType >(di_type)) {
+    return basic_type->getEncoding() == dwarf::DW_ATE_complex_float;
+  }
+  if (auto composite_type =
+          llvm::dyn_cast_or_null< llvm::DICompositeType >(di_type)) {
+    auto tag = static_cast< dwarf::Tag >(composite_type->getTag());
+    return tag == dwarf::DW_TAG_structure_type ||
+           tag == dwarf::DW_TAG_class_type || tag == dwarf::DW_TAG_union_type ||
+           tag == dwarf::DW_TAG_array_type;
+  }
+  return false;
+}
+
+ar::Type* TypeWithDebugInfoImporter::translate_pointee_di_type(
+    llvm::LLVMContext& ctx, llvm::DIType* di_pointee_type) {
+  // Bound the nesting of pointee translations. Recursive types that only go
+  // through pointers (e.g, `typedef void (*f)(f)`) would otherwise never
+  // terminate, because a pointer type cannot be created before its pointee.
+  const unsigned max_pointee_depth = 32;
+
+  if (this->_translation_depth < max_pointee_depth) {
+    llvm::SmallVector< llvm::Type*, 4 > candidates;
+    this->synthesize_llvm_types(ctx, di_pointee_type, candidates);
+
+    for (llvm::Type* llvm_pointee_type : candidates) {
+      // Translate in a child importer, so that partial translations are
+      // discarded if the debug info does not match the candidate
+      TypeWithDebugInfoImporter imp = this->fork();
+      try {
+        ar::Type* ar_pointee_type =
+            imp.translate_type(llvm_pointee_type, di_pointee_type);
+        this->join(imp);
+        return ar_pointee_type;
+      } catch (const TypeDebugInfoMismatch&) {
+        // Try the next candidate
+      }
+    }
+  }
+
+  return ar::OpaqueType::create(this->_context);
+}
+
+/// \brief Return the qualified name of a class, structure or union, without
+/// template arguments, as used by clang to name llvm structure types
+///
+/// Returns an empty string if the type is anonymous or local to a function.
+static std::string qualified_struct_name(llvm::DICompositeType* di_type,
+                                         llvm::StringRef name_hint) {
+  std::string name = di_type->getName().str();
+  if (name.empty()) {
+    name = name_hint.str(); // typedef name of an anonymous structure
+  }
+  if (name.empty() || name.front() == '(') {
+    return ""; // anonymous structure or lambda closure
+  }
+
+  // Strip template arguments
+  std::size_t lt = name.find('<');
+  if (lt != std::string::npos) {
+    name.erase(lt);
+  }
+
+  // Prepend the enclosing namespaces and classes
+  for (llvm::DIScope* scope = di_type->getScope(); scope != nullptr;
+       scope = scope->getScope()) {
+    if (auto di_namespace = llvm::dyn_cast< llvm::DINamespace >(scope)) {
+      std::string ns_name = di_namespace->getName().str();
+      if (ns_name.empty()) {
+        ns_name = "(anonymous namespace)";
+      }
+      name = ns_name + "::" + name;
+    } else if (auto di_class = llvm::dyn_cast< llvm::DICompositeType >(scope)) {
+      if (di_class->getName().empty()) {
+        return "";
+      }
+      name = di_class->getName().str() + "::" + name;
+    } else if (llvm::isa< llvm::DIFile >(scope) ||
+               llvm::isa< llvm::DICompileUnit >(scope)) {
+      break;
+    } else {
+      return ""; // local to a function
+    }
+  }
+
+  return name;
+}
+
+void TypeWithDebugInfoImporter::llvm_struct_type_candidates(
+    llvm::LLVMContext& ctx,
+    llvm::DICompositeType* di_type,
+    llvm::StringRef name_hint,
+    llvm::SmallVectorImpl< llvm::Type* >& candidates) {
+  std::string name = qualified_struct_name(di_type, name_hint);
+  if (name.empty()) {
+    return;
+  }
+
+  // Prefer the prefix matching the debug info tag
+  llvm::SmallVector< const char*, 3 > prefixes = {"struct.",
+                                                  "class.",
+                                                  "union."};
+  if (di_type->getTag() == dwarf::DW_TAG_class_type) {
+    std::swap(prefixes[0], prefixes[1]);
+  } else if (di_type->getTag() == dwarf::DW_TAG_union_type) {
+    std::swap(prefixes[0], prefixes[2]);
+  }
+
+  for (const char* prefix : prefixes) {
+    std::string base = prefix + name;
+    llvm::SmallVector< llvm::StructType*, 8 > struct_types;
+
+    // Types of the module with this name, whatever the suffix
+    auto it = this->_struct_types->find(base);
+    if (it != this->_struct_types->end()) {
+      struct_types.append(it->second.begin(), it->second.end());
+    }
+
+    // Named types of the context that no value of the module uses (this
+    // happens with LLVM assembly files, where the type is only referred to
+    // by the debug information)
+    const unsigned max_suffix = 16;
+    for (unsigned n = 0; n <= max_suffix; n++) {
+      std::string candidate =
+          (n == 0) ? base : (base + "." + std::to_string(n - 1));
+      llvm::StructType* struct_type =
+          llvm::StructType::getTypeByName(ctx, candidate);
+      if (struct_type != nullptr &&
+          std::find(struct_types.begin(), struct_types.end(), struct_type) ==
+              struct_types.end()) {
+        struct_types.push_back(struct_type);
+      }
+    }
+
+    for (llvm::StructType* struct_type : struct_types) {
+      if (struct_type->isOpaque() || !struct_type->isSized()) {
+        continue;
+      }
+      const llvm::StructLayout* struct_layout =
+          this->_llvm_data_layout.getStructLayout(struct_type);
+      if (llvm::alignTo(di_type->getSizeInBits(),
+                        static_cast< uint64_t >(
+                            struct_layout->getAlignment().value()) *
+                            8) != struct_layout->getSizeInBits()) {
+        continue;
+      }
+      candidates.push_back(struct_type);
+    }
+  }
+}
+
+void TypeWithDebugInfoImporter::synthesize_llvm_types(
+    llvm::LLVMContext& ctx,
+    llvm::DIType* di_type,
+    llvm::SmallVectorImpl< llvm::Type* >& candidates) {
+  // Strip typedefs and qualifiers, keeping the typedef name
+  llvm::StringRef name_hint;
+  while (auto derived_type =
+             llvm::dyn_cast_or_null< llvm::DIDerivedType >(di_type)) {
+    if (derived_type->getTag() == dwarf::DW_TAG_typedef) {
+      name_hint = derived_type->getName();
+    } else if (derived_type->getTag() != dwarf::DW_TAG_const_type &&
+               derived_type->getTag() != dwarf::DW_TAG_volatile_type &&
+               derived_type->getTag() != dwarf::DW_TAG_restrict_type &&
+               derived_type->getTag() != dwarf::DW_TAG_atomic_type) {
+      break;
+    }
+    di_type = derived_type->getBaseType();
+  }
+
+  if (auto composite_type =
+          llvm::dyn_cast_or_null< llvm::DICompositeType >(di_type)) {
+    auto tag = static_cast< dwarf::Tag >(composite_type->getTag());
+    if (!composite_type->isForwardDecl() &&
+        (tag == dwarf::DW_TAG_structure_type ||
+         tag == dwarf::DW_TAG_class_type || tag == dwarf::DW_TAG_union_type)) {
+      this->llvm_struct_type_candidates(ctx,
+                                        composite_type,
+                                        name_hint,
+                                        candidates);
+      return;
+    }
+  }
+
+  if (llvm::Type* type =
+          this->synthesize_llvm_type(ctx, di_type, /*depth=*/0, name_hint)) {
+    candidates.push_back(type);
+  }
+}
+
+llvm::Type* TypeWithDebugInfoImporter::synthesize_llvm_float_type(
+    llvm::LLVMContext& ctx, uint64_t size_in_bits) {
+  switch (size_in_bits) {
+    case 16:
+      return llvm::Type::getHalfTy(ctx);
+    case 32:
+      return llvm::Type::getFloatTy(ctx);
+    case 64:
+      return llvm::Type::getDoubleTy(ctx);
+    case 128: {
+      // `long double` is x86_fp80 on x86 targets, and fp128 elsewhere
+      if (this->_llvm_data_layout.getStringRepresentation().find("f80") !=
+          std::string::npos) {
+        return llvm::Type::getX86_FP80Ty(ctx);
+      } else {
+        return llvm::Type::getFP128Ty(ctx);
+      }
+    }
+    default:
+      return nullptr;
+  }
+}
+
+llvm::Type* TypeWithDebugInfoImporter::synthesize_llvm_type(
+    llvm::LLVMContext& ctx,
+    llvm::DIType* di_type,
+    unsigned depth,
+    llvm::StringRef name_hint) {
+  const unsigned max_depth = 16;
+
+  if (depth > max_depth) {
+    return nullptr;
+  }
+
+  if (di_type == nullptr) {
+    // void, see translate_null_di_type()
+    return llvm::Type::getInt8Ty(ctx);
+  }
+
+  if (di_type->isForwardDecl()) {
+    return nullptr;
+  }
+
+  if (auto basic_type = llvm::dyn_cast< llvm::DIBasicType >(di_type)) {
+    uint64_t size = basic_type->getSizeInBits();
+
+    if (basic_type->getEncoding() == 0) {
+      if (basic_type->getTag() == dwarf::DW_TAG_unspecified_type &&
+          basic_type->getName() == "decltype(nullptr)") {
+        return llvm::PointerType::getUnqual(ctx);
+      }
+      return nullptr;
+    }
+
+    switch (static_cast< dwarf::TypeKind >(basic_type->getEncoding())) {
+      case dwarf::DW_ATE_signed:
+      case dwarf::DW_ATE_unsigned:
+      case dwarf::DW_ATE_signed_char:
+      case dwarf::DW_ATE_unsigned_char:
+      case dwarf::DW_ATE_boolean:
+      case dwarf::DW_ATE_UTF: {
+        if (size == 0 || size > std::numeric_limits< unsigned >::max()) {
+          return nullptr;
+        }
+        return llvm::Type::getIntNTy(ctx, static_cast< unsigned >(size));
+      }
+      case dwarf::DW_ATE_float: {
+        return this->synthesize_llvm_float_type(ctx, size);
+      }
+      case dwarf::DW_ATE_complex_float: {
+        llvm::Type* element = this->synthesize_llvm_float_type(ctx, size / 2);
+        if (element == nullptr) {
+          return nullptr;
+        }
+        return llvm::StructType::get(ctx, {element, element});
+      }
+      default: {
+        return nullptr;
+      }
+    }
+  }
+
+  if (auto derived_type = llvm::dyn_cast< llvm::DIDerivedType >(di_type)) {
+    switch (derived_type->getTag()) {
+      case dwarf::DW_TAG_typedef: {
+        // Clang names the llvm type of an anonymous structure after the
+        // typedef
+        return this->synthesize_llvm_type(ctx,
+                                          derived_type->getBaseType(),
+                                          depth + 1,
+                                          derived_type->getName());
+      }
+      case dwarf::DW_TAG_const_type:
+      case dwarf::DW_TAG_volatile_type:
+      case dwarf::DW_TAG_restrict_type:
+      case dwarf::DW_TAG_atomic_type: {
+        return this->synthesize_llvm_type(ctx,
+                                          derived_type->getBaseType(),
+                                          depth + 1,
+                                          name_hint);
+      }
+      case dwarf::DW_TAG_pointer_type:
+      case dwarf::DW_TAG_reference_type:
+      case dwarf::DW_TAG_rvalue_reference_type: {
+        return llvm::PointerType::getUnqual(ctx);
+      }
+      case dwarf::DW_TAG_ptr_to_member_type: {
+        // Pointer to a data member (an offset) or to a member function (a
+        // pair {pointer, adjustment}), see translate_ptr_to_member_di_type()
+        uint64_t size = derived_type->getSizeInBits();
+        uint64_t pointer_size = this->_llvm_data_layout.getPointerSizeInBits();
+        if (size == pointer_size) {
+          return llvm::Type::getIntNTy(ctx, static_cast< unsigned >(size));
+        } else if (size == 2 * pointer_size) {
+          llvm::Type* word =
+              llvm::Type::getIntNTy(ctx, static_cast< unsigned >(pointer_size));
+          return llvm::StructType::get(ctx, {word, word});
+        }
+        return nullptr;
+      }
+      default: {
+        return nullptr;
+      }
+    }
+  }
+
+  if (auto composite_type = llvm::dyn_cast< llvm::DICompositeType >(di_type)) {
+    auto tag = static_cast< dwarf::Tag >(composite_type->getTag());
+
+    if (tag == dwarf::DW_TAG_enumeration_type) {
+      uint64_t size = composite_type->getSizeInBits();
+      if (size == 0 || size > std::numeric_limits< unsigned >::max()) {
+        return nullptr;
+      }
+      return llvm::Type::getIntNTy(ctx, static_cast< unsigned >(size));
+    } else if (tag == dwarf::DW_TAG_array_type) {
+      if (composite_type->isVector()) {
+        return nullptr;
+      }
+      llvm::Type* type =
+          this->synthesize_llvm_type(ctx,
+                                     composite_type->getBaseType(),
+                                     depth + 1);
+      if (type == nullptr) {
+        return nullptr;
+      }
+      // Dimensions are listed from the outermost to the innermost
+      llvm::DINodeArray di_elements = composite_type->getElements();
+      std::vector< llvm::DINode* > dimensions(di_elements.begin(),
+                                              di_elements.end());
+      for (auto it = dimensions.rbegin(); it != dimensions.rend(); ++it) {
+        auto subrange = llvm::dyn_cast_or_null< llvm::DISubrange >(*it);
+        if (subrange == nullptr) {
+          return nullptr;
+        }
+        auto count = subrange->getCount();
+        if (!llvm::isa< llvm::ConstantInt* >(count)) {
+          return nullptr; // variable-length array
+        }
+        auto count_int = llvm::cast< llvm::ConstantInt* >(count);
+        if (count_int->isNegative()) {
+          return nullptr; // unknown bound
+        }
+        type = llvm::ArrayType::get(type, count_int->getZExtValue());
+      }
+      return type;
+    } else if (tag == dwarf::DW_TAG_structure_type ||
+               tag == dwarf::DW_TAG_class_type ||
+               tag == dwarf::DW_TAG_union_type) {
+      // Look for the llvm structure type by name
+      llvm::SmallVector< llvm::Type*, 4 > candidates;
+      this->llvm_struct_type_candidates(ctx,
+                                        composite_type,
+                                        name_hint,
+                                        candidates);
+      return candidates.empty() ? nullptr : candidates.front();
+    } else {
+      return nullptr;
+    }
+  }
+
+  if (auto subroutine_type =
+          llvm::dyn_cast< llvm::DISubroutineType >(di_type)) {
+    // Aggregates passed or returned by value have a target-specific lowering
+    // (sret, byval, split into registers). Give up on those.
+    llvm::DITypeRefArray di_types = subroutine_type->getTypeArray();
+    if (di_types.size() == 0) {
+      return nullptr;
+    }
+
+    llvm::Type* return_type = nullptr;
+    if (di_types[0] == nullptr) {
+      return_type = llvm::Type::getVoidTy(ctx);
+    } else if (is_aggregate_di_type(di_types[0])) {
+      return nullptr;
+    } else {
+      return_type = this->synthesize_llvm_type(ctx, di_types[0], depth + 1);
+      if (return_type == nullptr) {
+        return nullptr;
+      }
+    }
+
+    std::vector< llvm::Type* > param_types;
+    bool is_var_arg = false;
+    for (unsigned i = 1; i < di_types.size(); i++) {
+      llvm::DIType* di_param_type = di_types[i];
+      if (di_param_type == nullptr) {
+        // A trailing null parameter marks a variadic function
+        if (i + 1 == di_types.size()) {
+          is_var_arg = true;
+          break;
+        }
+        return nullptr;
+      }
+      if (is_aggregate_di_type(di_param_type)) {
+        return nullptr;
+      }
+      llvm::Type* param_type =
+          this->synthesize_llvm_type(ctx, di_param_type, depth + 1);
+      if (param_type == nullptr) {
+        return nullptr;
+      }
+      param_types.push_back(param_type);
+    }
+    return llvm::FunctionType::get(return_type, param_types, is_var_arg);
+  }
+
+  return nullptr;
 }
 
 ar::Type* TypeWithDebugInfoImporter::translate_composite_di_type(
@@ -683,13 +1172,13 @@ ar::Type* TypeWithDebugInfoImporter::translate_array_di_type(
     // is the element type (not an array type), so we can't match the
     // debug info array structure. Fall back to TypeDebugInfoMismatch
     // which will cause the caller to use signedness-based type inference.
-    if (!count.is< llvm::ConstantInt* >()) {
+    if (!llvm::isa< llvm::ConstantInt* >(count)) {
       throw TypeDebugInfoMismatch(
           "llvm DICompositeType with array tag has variable-length count "
           "(VLA), cannot match with llvm type");
     }
 
-    auto count_int = count.get< llvm::ConstantInt* >();
+    auto count_int = llvm::cast< llvm::ConstantInt* >(count);
 
     if (!count_int->isMinusOne()) {
       check_import(!count_int->isNegative(),
@@ -894,6 +1383,115 @@ static bool is_empty_composite(llvm::DICompositeType* di_type) {
   return has_no_member(di_elements.begin(), di_elements.end());
 }
 
+static bool has_empty_layout(llvm::DICompositeType* di_type);
+
+/// \brief Return true if the given member or base of a class or structure has
+/// an empty layout, see has_empty_layout()
+static bool has_empty_member_layout(llvm::DIDerivedType* di_member) {
+  if (di_member->getTag() == dwarf::DW_TAG_inheritance &&
+      di_member->isVirtual()) {
+    return false;
+  }
+  auto di_member_type =
+      llvm::dyn_cast_or_null< llvm::DICompositeType >(remove_di_qualifiers(
+          llvm::cast_or_null< llvm::DIType >(di_member->getRawBaseType())));
+  return di_member_type != nullptr &&
+         (di_member_type->getTag() == dwarf::DW_TAG_structure_type ||
+          di_member_type->getTag() == dwarf::DW_TAG_class_type) &&
+         has_empty_layout(di_member_type);
+}
+
+/// \brief Return true if the given debug info type is an empty class or
+/// structure passed by value
+///
+/// Such parameters have no storage, and clang omits them from the llvm
+/// function type on most targets.
+static bool is_empty_parameter(llvm::DIType* di_type) {
+  auto composite = llvm::dyn_cast_or_null< llvm::DICompositeType >(di_type);
+  return composite != nullptr &&
+         (composite->getTag() == dwarf::DW_TAG_structure_type ||
+          composite->getTag() == dwarf::DW_TAG_class_type) &&
+         (composite->getFlags() & llvm::DINode::FlagTypePassByValue) != 0 &&
+         has_empty_layout(composite);
+}
+
+/// \brief Return the type of the unique non-empty member or base of a class
+/// or structure, or nullptr
+///
+/// Clang sometimes omits a level of nesting in the llvm type of a global
+/// variable, when a class only wraps a single member or base class.
+static llvm::DIType* unique_member_di_type(llvm::DIType* di_type) {
+  auto composite = llvm::dyn_cast_or_null< llvm::DICompositeType >(
+      remove_di_qualifiers(di_type));
+  if (composite == nullptr || composite->isForwardDecl() ||
+      composite->getRawElements() == nullptr ||
+      (composite->getTag() != dwarf::DW_TAG_structure_type &&
+       composite->getTag() != dwarf::DW_TAG_class_type)) {
+    return nullptr;
+  }
+
+  llvm::DIType* unique = nullptr;
+  for (llvm::DINode* t : composite->getElements()) {
+    if (llvm::isa< llvm::DISubprogram >(t)) {
+      continue;
+    }
+    auto di_member = llvm::dyn_cast< llvm::DIDerivedType >(t);
+    if (di_member == nullptr) {
+      return nullptr;
+    }
+    if (di_member->isStaticMember()) {
+      continue;
+    }
+    if (di_member->getTag() != dwarf::DW_TAG_member &&
+        di_member->getTag() != dwarf::DW_TAG_inheritance) {
+      return nullptr;
+    }
+    if (has_empty_member_layout(di_member)) {
+      continue;
+    }
+    if (unique != nullptr || di_member->getOffsetInBits() != 0) {
+      return nullptr;
+    }
+    unique = llvm::cast_or_null< llvm::DIType >(di_member->getRawBaseType());
+  }
+  return unique;
+}
+
+/// \brief Return true if the given class or structure has an empty layout
+///
+/// A class or structure has an empty layout if it has no virtual methods and
+/// if all its non-static members and bases are classes or structures with an
+/// empty layout. Clang does not always emit a llvm structure member for such
+/// members: with the empty base optimization or the [[no_unique_address]]
+/// attribute, they share the address of another member.
+static bool has_empty_layout(llvm::DICompositeType* di_type) {
+  if (di_type->isForwardDecl() || di_type->getRawElements() == nullptr ||
+      di_type->getRawVTableHolder() != nullptr) {
+    return false;
+  }
+
+  llvm::DINodeArray di_elements = di_type->getElements();
+  return std::all_of(di_elements.begin(),
+                     di_elements.end(),
+                     [](llvm::DINode* t) {
+                       if (llvm::isa< llvm::DISubprogram >(t)) {
+                         return true;
+                       }
+                       auto di_member =
+                           llvm::dyn_cast< llvm::DIDerivedType >(t);
+                       if (di_member == nullptr) {
+                         return false;
+                       }
+                       if (di_member->isStaticMember()) {
+                         return true;
+                       }
+                       return (di_member->getTag() == dwarf::DW_TAG_member ||
+                               di_member->getTag() ==
+                                   dwarf::DW_TAG_inheritance) &&
+                              has_empty_member_layout(di_member);
+                     });
+}
+
 enum FieldPosition {
   Before,
   Inside,
@@ -1005,7 +1603,8 @@ ar::StructType* TypeWithDebugInfoImporter::translate_struct_di_type(
   for (unsigned i = 0; i < struct_type->getNumElements(); i++) {
     // llvm struct member
     llvm::Type* element_type = struct_type->getElementType(i);
-    ar::ZNumber element_offset_bytes(struct_layout->getElementOffset(i).getFixedValue());
+    ar::ZNumber element_offset_bytes(
+        struct_layout->getElementOffset(i).getFixedValue());
     ar::ZNumber element_size_bytes(
         this->_llvm_data_layout.getTypeStoreSize(element_type).getFixedValue());
 
@@ -1085,6 +1684,27 @@ ar::StructType* TypeWithDebugInfoImporter::translate_struct_di_type(
       }
     }
 
+    // Members with an empty layout (see has_empty_layout()) can share the
+    // address of another member, in which case clang does not emit a llvm
+    // structure member for them. Keep the members with a storage.
+    if (di_matching_members.size() > 1 && !is_bit_field) {
+      auto non_empty_end = std::remove_if(di_matching_members.begin(),
+                                          di_matching_members.end(),
+                                          has_empty_member_layout);
+      if (non_empty_end != di_matching_members.begin()) {
+        di_matching_members.erase(non_empty_end, di_matching_members.end());
+      } else if (element_type->isIntegerTy(8) ||
+                 (element_type->isArrayTy() &&
+                  llvm::cast< llvm::ArrayType >(element_type)
+                      ->getElementType()
+                      ->isIntegerTy(8))) {
+        // Only empty members, sharing padding bytes
+        di_matching_members.clear();
+      } else {
+        di_matching_members.truncate(1);
+      }
+    }
+
     if (di_matching_members.size() == 1 && !is_bit_field) {
       // Only one DIDerivedType matches the structure member
       llvm::DIDerivedType* di_member = di_matching_members[0];
@@ -1095,8 +1715,23 @@ ar::StructType* TypeWithDebugInfoImporter::translate_struct_di_type(
       auto di_member_base =
           llvm::cast< llvm::DIType >(di_member->getRawBaseType());
 
-      ar::Type* ar_element_type =
-          this->translate_type(element_type, di_member_base);
+      // The llvm structure type can omit a level of nesting, for instance
+      // for a global variable whose type is a class wrapping a single member.
+      // In that case, retry with the type of the unique member.
+      ar::Type* ar_element_type = nullptr;
+      llvm::DIType* di_element_type = di_member_base;
+      while (ar_element_type == nullptr) {
+        try {
+          TypeWithDebugInfoImporter imp = this->fork();
+          ar_element_type = imp.translate_type(element_type, di_element_type);
+          this->join(imp);
+        } catch (const TypeDebugInfoMismatch&) {
+          di_element_type = unique_member_di_type(di_element_type);
+          if (di_element_type == nullptr) {
+            throw;
+          }
+        }
+      }
       ar_layout.push_back({element_offset_bytes, ar_element_type});
     } else if (!di_matching_members.empty() && is_bit_field) {
       // One or more DIDerivedType matches the structure member, and
@@ -1255,7 +1890,8 @@ ar::Type* TypeWithDebugInfoImporter::translate_union_di_type(
       if (padding_type != nullptr) {
         ar::Type* ar_padding_type =
             this->_type_sign_imp.translate_type(padding_type, ar::Signed);
-        ar::ZNumber padding_offset_bytes(struct_layout->getElementOffset(1).getFixedValue());
+        ar::ZNumber padding_offset_bytes(
+            struct_layout->getElementOffset(1).getFixedValue());
         ar_layout.push_back({padding_offset_bytes, ar_padding_type});
       }
 
@@ -1373,6 +2009,14 @@ ar::Type* TypeWithDebugInfoImporter::translate_subroutine_di_type(
   for (; param_it != param_et; ++param_it) {
     llvm::Type* param_type = *param_it;
 
+    // Empty classes passed by value are omitted from the llvm function type,
+    // except on targets that pass them as an i8 (e.g, AArch64 GNU)
+    while (this->_is_cpp && di_param_it != di_param_et &&
+           !param_type->isIntegerTy(8) &&
+           is_empty_parameter(remove_di_qualifiers(*di_param_it))) {
+      ++di_param_it;
+    }
+
     if (di_param_it == di_param_et && this->_is_cpp &&
         is_constructor_with_virtual_base(fun_type) &&
         std::next(param_it) == param_et) {
@@ -1426,25 +2070,46 @@ ar::Type* TypeWithDebugInfoImporter::translate_subroutine_di_type(
             unsigned arg_idx = std::distance(fun_type->param_begin(), param_it);
             if (fun->hasParamAttribute(arg_idx, llvm::Attribute::ByVal)) {
               pointee_param_type = fun->getParamByValType(arg_idx);
-            } else if (fun->hasParamAttribute(arg_idx, llvm::Attribute::StructRet)) {
+            } else if (fun->hasParamAttribute(arg_idx,
+                                              llvm::Attribute::StructRet)) {
               pointee_param_type = fun->getParamStructRetType(arg_idx);
             }
           }
+          if (pointee_param_type == nullptr &&
+              (comp_di_param_type->getFlags() &
+               llvm::DINode::FlagTypePassByReference) != 0) {
+            // Non-trivially copyable class passed by reference without
+            // attribute. Recover the llvm type from the debug info, trying
+            // every structure type of the module with the same name and
+            // size; the pointee is opaque when none matches.
+            ar::Type* ar_pointee_param =
+                this->translate_pointee_di_type(type->getContext(),
+                                                di_param_type);
+            ar_params.push_back(
+                ar::PointerType::get(this->_context, ar_pointee_param));
+            ++di_param_it;
+            continue;
+          }
 
-          if (pointee_param_type != nullptr && pointee_param_type->isStructTy()) {
+          if (pointee_param_type != nullptr &&
+              pointee_param_type->isStructTy()) {
+            ar::Type* ar_pointee_param = nullptr;
             try {
               TypeWithDebugInfoImporter imp = this->fork();
-              ar::Type* ar_pointee_param =
+              ar_pointee_param =
                   imp.translate_type(pointee_param_type, di_param_type);
               this->join(imp);
-
-              ar::Type* ar_param =
-                  ar::PointerType::get(this->_context, ar_pointee_param);
-              ar_params.push_back(ar_param);
-              ++di_param_it;
-              continue;
             } catch (const TypeDebugInfoMismatch&) {
+              // The layout is given by the llvm type, only the signedness of
+              // the fields is lost
+              ar_pointee_param =
+                  this->_type_sign_imp.translate_type(pointee_param_type,
+                                                      ar::Signed);
             }
+            ar_params.push_back(
+                ar::PointerType::get(this->_context, ar_pointee_param));
+            ++di_param_it;
+            continue;
           }
         }
 
@@ -1476,8 +2141,8 @@ ar::Type* TypeWithDebugInfoImporter::translate_subroutine_di_type(
   check_match(split_struct == nullptr,
               "llvm DISubroutineType and llvm function type have a different "
               "number of parameters [2]");
-  // TODO: In c++, empty structures or classes can be entirely removed from the
-  // interface. We do not currently handle it here.
+  // In C++, empty structures or classes can be removed from the interface (see
+  // above); the debug info parameters that remain are tolerated.
   check_match(di_param_it == di_param_et ||
                   std::all_of(di_param_it,
                               di_param_et,
@@ -1635,7 +2300,8 @@ bool TypeMatcher::match_struct_type(llvm::Type* llvm_type,
   auto it = ar_struct_type->field_begin();
   for (unsigned i = 0; i < llvm_struct_type->getNumElements(); ++i, ++it) {
     llvm::Type* llvm_element_type = llvm_struct_type->getElementType(i);
-    uint64_t llvm_element_offset = llvm_struct_layout->getElementOffset(i).getFixedValue();
+    uint64_t llvm_element_offset =
+        llvm_struct_layout->getElementOffset(i).getFixedValue();
     if (llvm_element_offset != it->offset ||
         !this->match_type(llvm_element_type, it->type, seen)) {
       return false;

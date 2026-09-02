@@ -109,7 +109,7 @@ define internal void @PrintInts(i32, ...) unnamed_addr #0 !dbg !11 {
 ; CHECK: #1 !entry successors={#2} {
 ; CHECK:   [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}]* $2 = allocate [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}], 1, align 16
 ; CHECK:   [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}]* $3 = allocate [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}], 1, align 16
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %4 = ptrshift $2, 24 * 0, 24 * 0
+; CHECK:   opaque* %4 = ptrshift $2, 24 * 0, 24 * 0
 ; CHECK:   si8* %5 = bitcast $2
 ; CHECK:   call @ar.va_start(%5)
 ; CHECK:   si8* %6 = bitcast $3
@@ -150,14 +150,14 @@ define internal void @PrintInts(i32, ...) unnamed_addr #0 !dbg !11 {
 ; CHECK:   ui32 %23 = %18 uadd 8
 ; CHECK:   si32 %24 = bitcast %23
 ; CHECK:   store %7, %24, align 16
-; CHECK:   si8* %.in = %22
+; CHECK:   opaque* %.in = bitcast %22
 ; CHECK: }
 ; CHECK: #7 predecessors={#4} successors={#10} {
 ; CHECK:   %18 uige 41
 ; CHECK:   si8* %25 = load %8, align 8
 ; CHECK:   si8* %26 = ptrshift %25, 1 * 8
 ; CHECK:   store %8, %26, align 8
-; CHECK:   si8* %.in = %25
+; CHECK:   opaque* %.in = bitcast %25
 ; CHECK: }
 ; CHECK: #5 predecessors={#3, #8} successors={#8, #9} {
 ; CHECK: }
@@ -172,16 +172,17 @@ define internal void @PrintInts(i32, ...) unnamed_addr #0 !dbg !11 {
 ; CHECK: }
 ; CHECK: #9 !exit predecessors={#5} {
 ; CHECK:   %.1 sile 0
-; CHECK:   si32 %29 = call @vprintf(%16, %4)
+; CHECK:   opaque* %29 = bitcast %16
+; CHECK:   si32 %30 = call @vprintf(%29, %4)
 ; CHECK:   call @ar.va_end(%5)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: #10 predecessors={#6, #7} successors={#2} {
-; CHECK:   si32* %30 = bitcast %.in
-; CHECK:   si32 %31 = load %30, align 4
-; CHECK:   si32 %32 = %.01 sadd.nw 1
-; CHECK:   si32 %.01 = %32
-; CHECK:   si32 %.0 = %31
+; CHECK:   si32* %31 = bitcast %.in
+; CHECK:   si32 %32 = load %31, align 4
+; CHECK:   si32 %33 = %.01 sadd.nw 1
+; CHECK:   si32 %.01 = %33
+; CHECK:   si32 %.0 = %32
 ; CHECK: }
 ; CHECK: }
 
@@ -222,7 +223,7 @@ define i32 @main() local_unnamed_addr #0 !dbg !73 {
 ; CHECK: }
 
 declare i32 @vprintf(i8*, %struct.__va_list_tag*) local_unnamed_addr #5
-; CHECK: declare si32 @vprintf(si8*, {0: si32, 4: si32, 8: si8*, 16: si8*}*)
+; CHECK: declare si32 @vprintf(opaque*, opaque*)
 
 ; Function Attrs: nounwind readnone speculatable
 declare void @llvm.dbg.declare(metadata, metadata, metadata) #1

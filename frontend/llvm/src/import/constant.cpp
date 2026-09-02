@@ -480,9 +480,13 @@ std::unique_ptr< ar::PointerShift > ConstantImporter::translate_getelementptr(
   auto pointer = llvm::cast< llvm::Constant >(gep->getPointerOperand());
   ar::Type* preferred_type = nullptr;
   if (llvm::Type* source_element_type = gep->getSourceElementType()) {
-    preferred_type = ar::PointerType::get(this->_context, _ctx.type_imp->translate_type(source_element_type, ar::Signed));
+    preferred_type =
+        ar::PointerType::get(this->_context,
+                             _ctx.type_imp->translate_type(source_element_type,
+                                                           ar::Signed));
   }
-  ar::Value* ar_pointer = this->translate_constant(pointer, preferred_type, bb, exprs);
+  ar::Value* ar_pointer =
+      this->translate_constant(pointer, preferred_type, bb, exprs);
 
   // Translate operands
   std::vector< ar::PointerShift::Term > terms;
@@ -517,7 +521,8 @@ std::unique_ptr< ar::PointerShift > ConstantImporter::translate_getelementptr(
     } else {
       // Shift in a sequential type
       uint64_t size =
-          this->_llvm_data_layout.getTypeAllocSize(it.getIndexedType()).getFixedValue();
+          this->_llvm_data_layout.getTypeAllocSize(it.getIndexedType())
+              .getFixedValue();
       ar::Value* ar_op = this->translate_constant(op, nullptr, bb, exprs);
       terms.emplace_back(ar::MachineInt(size,
                                         size_type->bit_width(),

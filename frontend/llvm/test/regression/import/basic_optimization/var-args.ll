@@ -122,11 +122,11 @@ define void @PrintInts(i32, ...) #0 !dbg !11 {
 ; CHECK: #1 !entry successors={#2} {
 ; CHECK:   [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}]* $2 = allocate [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}], 1, align 16
 ; CHECK:   [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}]* $3 = allocate [1 x {0: ui32, 4: ui32, 8: si8*, 16: si8*}], 1, align 16
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %4 = ptrshift $2, 24 * 0, 24 * 0
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %4 = ptrshift $2, 24 * 0, 24 * 0
 ; CHECK:   si8* %5 = bitcast %4
 ; CHECK:   call @ar.va_start(%5)
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %6 = ptrshift $3, 24 * 0, 24 * 0
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %7 = ptrshift $2, 24 * 0, 24 * 0
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %6 = ptrshift $3, 24 * 0, 24 * 0
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %7 = ptrshift $2, 24 * 0, 24 * 0
 ; CHECK:   si8* %8 = bitcast %6
 ; CHECK:   si8* %9 = bitcast %7
 ; CHECK:   call @ar.va_copy(%8, %9)
@@ -137,14 +137,14 @@ define void @PrintInts(i32, ...) #0 !dbg !11 {
 ; CHECK: }
 ; CHECK: #3 predecessors={#2} successors={#5, #6} {
 ; CHECK:   %.0 sine 0
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %10 = ptrshift $3, 24 * 0, 24 * 0
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %10 = ptrshift $3, 24 * 0, 24 * 0
 ; CHECK:   si32* %11 = ptrshift %10, 24 * 0, 1 * 0
 ; CHECK:   ui32* %12 = bitcast %11
 ; CHECK:   ui32 %13 = load %12, align 16
 ; CHECK: }
 ; CHECK: #4 predecessors={#2} successors={#7} {
 ; CHECK:   %.0 sieq 0
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %14 = ptrshift $3, 24 * 0, 24 * 0
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %14 = ptrshift $3, 24 * 0, 24 * 0
 ; CHECK:   si8* %15 = bitcast %14
 ; CHECK:   call @ar.va_end(%15)
 ; CHECK:   si8* %16 = ptrshift @.str, 6 * 0, 1 * 0
@@ -163,20 +163,20 @@ define void @PrintInts(i32, ...) #0 !dbg !11 {
 ; CHECK:   si8** %24 = ptrshift %10, 24 * 0, 1 * 16
 ; CHECK:   si8* %25 = load %24, align 16
 ; CHECK:   si8* %26 = ptrshift %25, 1 * %13
-; CHECK:   si32* %27 = bitcast %26
+; CHECK:   si8* %27 = bitcast %26
 ; CHECK:   ui32 %28 = %13 uadd 8
 ; CHECK:   si32 %29 = bitcast %28
 ; CHECK:   store %11, %29, align 16
-; CHECK:   si32* %30 = %27
+; CHECK:   si32* %30 = bitcast %27
 ; CHECK: }
 ; CHECK: #6 predecessors={#3} successors={#8} {
 ; CHECK:   %13 uigt 40
 ; CHECK:   si8** %31 = ptrshift %10, 24 * 0, 1 * 8
 ; CHECK:   si8* %32 = load %31, align 8
-; CHECK:   si32* %33 = bitcast %32
+; CHECK:   si8* %33 = bitcast %32
 ; CHECK:   si8* %34 = ptrshift %32, 1 * 8
 ; CHECK:   store %31, %34, align 8
-; CHECK:   si32* %30 = %33
+; CHECK:   si32* %30 = bitcast %33
 ; CHECK: }
 ; CHECK: #7 predecessors={#4, #9} successors={#9, #10} {
 ; CHECK: }
@@ -191,11 +191,12 @@ define void @PrintInts(i32, ...) #0 !dbg !11 {
 ; CHECK:   %.1 sile 0
 ; CHECK:   si8* %40 = ptrshift @.str, 6 * 0, 1 * 0
 ; CHECK:   si32 %41 = call @ar.libc.printf(%40, %1)
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %42 = ptrshift $2, 24 * 0, 24 * 0
-; CHECK:   si32 %43 = call @vprintf(%22, %42)
-; CHECK:   {0: si32, 4: si32, 8: si8*, 16: si8*}* %44 = ptrshift $2, 24 * 0, 24 * 0
-; CHECK:   si8* %45 = bitcast %44
-; CHECK:   call @ar.va_end(%45)
+; CHECK:   opaque* %42 = ptrshift $2, 24 * 0, 24 * 0
+; CHECK:   opaque* %43 = bitcast %22
+; CHECK:   si32 %44 = call @vprintf(%43, %42)
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %45 = ptrshift $2, 24 * 0, 24 * 0
+; CHECK:   si8* %46 = bitcast %45
+; CHECK:   call @ar.va_end(%46)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: #8 predecessors={#5, #6} successors={#2} {
@@ -244,7 +245,7 @@ define i32 @main() #0 !dbg !77 {
 ; CHECK: }
 
 declare i32 @vprintf(i8*, %struct.__va_list_tag*) #4
-; CHECK: declare si32 @vprintf(si8*, {0: si32, 4: si32, 8: si8*, 16: si8*}*)
+; CHECK: declare si32 @vprintf(opaque*, opaque*)
 
 ; Function Attrs: nounwind readnone speculatable
 declare void @llvm.dbg.declare(metadata, metadata, metadata) #1

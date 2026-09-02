@@ -170,11 +170,14 @@ ar::Function* LibraryFunctionImporter::function(llvm::StringRef name) {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcSprintf);
     } else if (name == "snprintf") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcSnprintf);
-    } else if (name == "scanf") {
+    } else if (name == "scanf" || name == "__isoc99_scanf" ||
+               name == "__isoc23_scanf") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcScanf);
-    } else if (name == "fscanf" || name == "__isoc99_fscanf") {
+    } else if (name == "fscanf" || name == "__isoc99_fscanf" ||
+               name == "__isoc23_fscanf") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcFscanf);
-    } else if (name == "sscanf") {
+    } else if (name == "sscanf" || name == "__isoc99_sscanf" ||
+               name == "__isoc23_sscanf") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcSscanf);
     } else if (name == "fopen" || name == "\x01_fopen") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcFopen);
@@ -224,32 +227,16 @@ ar::Function* LibraryFunctionImporter::function(llvm::StringRef name) {
     }
     // <pthread.h>
     if (name == "pthread_create") {
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadCreate);
+      return this->_bundle->intrinsic_function(
+          ar::Intrinsic::LibcPthreadCreate);
     } else if (name == "pthread_join") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadJoin);
     } else if (name == "pthread_mutex_lock") {
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadMutexLock);
+      return this->_bundle->intrinsic_function(
+          ar::Intrinsic::LibcPthreadMutexLock);
     } else if (name == "pthread_mutex_unlock") {
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadMutexUnlock);
-    } else if (name == "_ZNSt5mutex4lockEv" ||
-               name == "_ZNSt10lock_guardISt5mutexEC2ERS0_" ||
-               name == "_ZNSt10lock_guardISt5mutexEC1ERS0_") {
-      // std::mutex::lock() and std::lock_guard<std::mutex> constructor
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadMutexLock);
-    } else if (name == "_ZNSt5mutex6unlockEv" ||
-               name == "_ZNSt10lock_guardISt5mutexED2Ev" ||
-               name == "_ZNSt10lock_guardISt5mutexED1Ev") {
-      // std::mutex::unlock() and std::lock_guard<std::mutex> destructor
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadMutexUnlock);
-    } else if (name == "__ikos_pthread_create_wrapper") {
-      // std::thread internal thread-spawn, modeled by ModelStdThreadPass
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadCreate);
-    } else if (name == "_ZNSt6thread4joinEv") {
-      // std::thread::join()
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadJoin);
-    } else if (name == "_ZNSt6thread6detachEv") {
-      // std::thread::detach() — treat as thread lifecycle complete
-      return this->_bundle->intrinsic_function(ar::Intrinsic::LibcPthreadJoin);
+      return this->_bundle->intrinsic_function(
+          ar::Intrinsic::LibcPthreadMutexUnlock);
     }
   }
 
@@ -276,15 +263,6 @@ ar::Function* LibraryFunctionImporter::function(llvm::StringRef name) {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcppBeginCatch);
     } else if (name == "__cxa_end_catch") {
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcppEndCatch);
-    } else if (name.starts_with("_ZNSt10unique_ptr") &&
-               (name.contains("C2EOS") || name.contains("C1EOS") ||
-                name.contains("aSEOS"))) {
-      // std::unique_ptr<T,D> move constructor / move-assignment operator.
-      // The mangled name encodes the element type T and deleter D, but the
-      // "C2EOS" / "C1EOS" (move ctor) or "aSEOS" (move-assign from rvalue ref)
-      // substring is invariant across instantiations.
-      return this->_bundle->intrinsic_function(
-          ar::Intrinsic::LibcppUniquePtrMove);
     } else if (name.starts_with("llvm.coro.alloc") ||
                name.starts_with("llvm.coro.begin")) {
       // Coroutine frame allocation (llvm.coro.alloc / llvm.coro.begin).
@@ -294,7 +272,8 @@ ar::Function* LibraryFunctionImporter::function(llvm::StringRef name) {
                name.starts_with("llvm.coro.destroy") ||
                name.starts_with("llvm.coro.free")) {
       // Coroutine frame deallocation (llvm.coro.end / llvm.coro.destroy /
-      // llvm.coro.free). Model as heap free, so UAF/double-free detection works.
+      // llvm.coro.free). Model as heap free, so UAF/double-free detection
+      // works.
       return this->_bundle->intrinsic_function(ar::Intrinsic::LibcppCoroFree);
     }
   }

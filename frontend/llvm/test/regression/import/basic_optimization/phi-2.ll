@@ -3,7 +3,7 @@ source_filename = "phi-2.c"
 target datalayout = "e-m:o-i64:64-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx10.14.0"
 
-; CHECK-LABEL: // Bundle
+; CHECK-LABEL: Bundle
 ; CHECK: target-endianness = little-endian
 ; CHECK: target-pointer-size = 64 bits
 ; CHECK: target-triple = x86_64-apple-macosx10.14.0
@@ -16,9 +16,10 @@ target triple = "x86_64-apple-macosx10.14.0"
 ; CHECK: #1 !entry !exit {
 ; CHECK:   store @.str, [37, 100, 10, 0], align 1
 ; CHECK: }
+; CHECK: }
 
 declare i32 @printf(i8*, ...) #2
-; CHECK: }
+; CHECK: declare si32 @ar.libc.printf(si8*, ...)
 
 ; Function Attrs: noinline nounwind ssp uwtable
 define i32 @main(i32, i8**) #0 !dbg !8 {
@@ -130,8 +131,7 @@ define i32 @main(i32, i8**) #0 !dbg !8 {
 55:                                               ; preds = %39
   ret i32 0, !dbg !97
 }
-; CHECK: declare si32 @ar.libc.printf(si8*, ...)
-; CHECK: define si32 @main(si32 %1, opaque* %2) {
+; CHECK: define si32 @main(si32 %1, si8** %2) {
 ; CHECK: #1 !entry successors={#2} {
 ; CHECK:   {0: si32, 4: {0: si32, 4: float}, 12: [10 x [10 x [9 x si32]]]}* $3 = allocate {0: si32, 4: {0: si32, 4: float}, 12: [10 x [10 x [9 x si32]]]}, 1, align 4
 ; CHECK:   si32 %.02 = 0
@@ -161,25 +161,19 @@ define i32 @main(i32, i8**) #0 !dbg !8 {
 ; CHECK: }
 ; CHECK: #9 predecessors={#6} successors={#6} {
 ; CHECK:   %.1 silt 10
-; CHECK:   opaque* %5 = ptrshift $3, 3612 * 0, 1 * 12
+; CHECK:   [10 x [10 x [9 x si32]]]* %5 = ptrshift $3, 3612 * 0, 1 * 12
 ; CHECK:   si64 %6 = sext %.1
-; CHECK:   [10 x [10 x [9 x si32]]]* %7 = bitcast %5
-; CHECK:   opaque* %8 = ptrshift %7, 3600 * 0, 360 * %6
-; CHECK:   si64 %9 = sext %.1
-; CHECK:   [10 x [9 x si32]]* %10 = bitcast %8
-; CHECK:   opaque* %11 = ptrshift %10, 360 * 0, 36 * %9
-; CHECK:   si32 %12 = %.1 ssub.nw 1
-; CHECK:   si64 %13 = sext %12
-; CHECK:   [9 x si32]* %14 = bitcast %11
-; CHECK:   opaque* %15 = ptrshift %14, 36 * 0, 4 * %13
-; CHECK:   si32* %16 = bitcast %15
-; CHECK:   si32 %17 = load %16, align 4
-; CHECK:   si8* %18 = ptrshift @.str, 4 * 0, 1 * 0
-; CHECK:   si32 (opaque*, ...)* %19 = bitcast @ar.libc.printf
-; CHECK:   opaque* %20 = bitcast %18
-; CHECK:   si32 %21 = call %19(%20, %17)
-; CHECK:   si32 %22 = %.1 sadd.nw 1
-; CHECK:   si32 %.1 = %22
+; CHECK:   [10 x [9 x si32]]* %7 = ptrshift %5, 3600 * 0, 360 * %6
+; CHECK:   si64 %8 = sext %.1
+; CHECK:   [9 x si32]* %9 = ptrshift %7, 360 * 0, 36 * %8
+; CHECK:   si32 %10 = %.1 ssub.nw 1
+; CHECK:   si64 %11 = sext %10
+; CHECK:   si32* %12 = ptrshift %9, 36 * 0, 4 * %11
+; CHECK:   si32 %13 = load %12, align 4
+; CHECK:   si8* %14 = ptrshift @.str, 4 * 0, 1 * 0
+; CHECK:   si32 %15 = call @ar.libc.printf(%14, %13)
+; CHECK:   si32 %16 = %.1 sadd.nw 1
+; CHECK:   si32 %.1 = %16
 ; CHECK: }
 ; CHECK: #10 !exit predecessors={#6} {
 ; CHECK:   %.1 sige 10
@@ -189,25 +183,34 @@ define i32 @main(i32, i8**) #0 !dbg !8 {
 ; CHECK: }
 ; CHECK: #12 predecessors={#11} successors={#11} {
 ; CHECK:   %.0 silt 9
-; CHECK:   opaque* %23 = ptrshift $3, 3612 * 0, 1 * 12
-; CHECK:   si64 %24 = sext %.02
-; CHECK:   [10 x [10 x [9 x si32]]]* %25 = bitcast %23
-; CHECK:   opaque* %26 = ptrshift %25, 3600 * 0, 360 * %24
+; CHECK:   [10 x [10 x [9 x si32]]]* %17 = ptrshift $3, 3612 * 0, 1 * 12
+; CHECK:   si64 %18 = sext %.02
+; CHECK:   [10 x [9 x si32]]* %19 = ptrshift %17, 3600 * 0, 360 * %18
+; CHECK:   si64 %20 = sext %.01
+; CHECK:   [9 x si32]* %21 = ptrshift %19, 360 * 0, 36 * %20
+; CHECK:   si64 %22 = sext %.0
+; CHECK:   si32* %23 = ptrshift %21, 36 * 0, 4 * %22
+; CHECK:   store %23, %1, align 4
+; CHECK:   [10 x [10 x [9 x si32]]]* %24 = ptrshift $3, 3612 * 0, 1 * 12
+; CHECK:   si64 %25 = sext %.02
+; CHECK:   [10 x [9 x si32]]* %26 = ptrshift %24, 3600 * 0, 360 * %25
 ; CHECK:   si64 %27 = sext %.01
-; CHECK:   [10 x [9 x si32]]* %28 = bitcast %26
-; CHECK:   opaque* %29 = ptrshift %28, 360 * 0, 36 * %27
-; CHECK:   si64 %30 = sext %.0
-; CHECK:   [9 x si32]* %31 = bitcast %29
-; CHECK:   si32* %32 = ptrshift %31, 36 * 0, 4 * %30
-; CHECK:   store %32, %1, align 4
-; CHECK:   opaque* %33 = ptrshift $3, 3612 * 0, 1 * 12
-; CHECK:   si64 %34 = sext %.02
-; CHECK:   [10 x [10 x [9 x si32]]]* %35 = bitcast %33
-; CHECK:   opaque* %36 = ptrshift %35, 3600 * 0, 360 * %34
-; CHECK:   si64 %37 = sext %.01
-; CHECK:   [10 x [9 x si32]]* %38 = bitcast %36
-; CHECK:   opaque* %39 = ptrshift %38, 360 * 0, 36 * %37
-; CHECK:   si64 %40 = sext %.0
+; CHECK:   [9 x si32]* %28 = ptrshift %26, 360 * 0, 36 * %27
+; CHECK:   si64 %29 = sext %.0
+; CHECK:   si32* %30 = ptrshift %28, 36 * 0, 4 * %29
+; CHECK:   si32 %31 = load %30, align 4
+; CHECK:   {0: si32, 4: float}* %32 = ptrshift $3, 3612 * 0, 1 * 4
+; CHECK:   si32* %33 = ptrshift %32, 8 * 0, 1 * 0
+; CHECK:   store %33, %31, align 4
+; CHECK:   si32 %34 = %.0 sadd.nw 1
+; CHECK:   si32 %.0 = %34
+; CHECK: }
+; CHECK: #13 predecessors={#11} successors={#5} {
+; CHECK:   %.0 sige 9
+; CHECK:   si32 %35 = %.01 sadd.nw 1
+; CHECK:   si32 %.01 = %35
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: nounwind readnone speculatable
 declare void @llvm.dbg.declare(metadata, metadata, metadata) #1

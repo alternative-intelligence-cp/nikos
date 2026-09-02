@@ -50,6 +50,10 @@ namespace ikos {
 namespace frontend {
 namespace pass {
 
+/// \brief Lower the sized and aligned variants of the C++ allocation functions
+/// (operator new, operator delete) into the basic variants
+llvm::ModulePass* create_lower_cpp_allocation_variants_pass();
+
 /// \brief Lower constant expressions into instructions
 llvm::FunctionPass* create_lower_cst_expr_pass();
 
@@ -81,6 +85,9 @@ void initialize_ikos_passes(llvm::PassRegistry&);
 } // end namespace ikos
 
 namespace llvm {
+
+/// \brief Initialize the LowerCppAllocationVariantsPass
+void initializeLowerCppAllocationVariantsPassPass(llvm::PassRegistry&);
 
 /// \brief Initialize the LowerCstExprPass
 void initializeLowerCstExprPassPass(llvm::PassRegistry&);

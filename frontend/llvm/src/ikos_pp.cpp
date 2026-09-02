@@ -65,11 +65,11 @@
 #include <llvm/Support/raw_ostream.h>
 
 // Legacy pass creators still available in LLVM 20
-#include <llvm/Transforms/Scalar.h>    // createDeadCodeEliminationPass, etc.
-#include <llvm/Transforms/Utils.h>     // createLowerSwitchPass, etc.
-#include <llvm/Transforms/InstCombine/InstCombine.h>   // createInstructionCombiningPass
-#include <llvm/Transforms/IPO/AlwaysInliner.h>         // createAlwaysInlinerLegacyPass
-#include <llvm/IR/IRPrintingPasses.h>                   // createPrintModulePass
+#include <llvm/IR/IRPrintingPasses.h>          // createPrintModulePass
+#include <llvm/Transforms/IPO/AlwaysInliner.h> // createAlwaysInlinerLegacyPass
+#include <llvm/Transforms/InstCombine/InstCombine.h> // createInstructionCombiningPass
+#include <llvm/Transforms/Scalar.h> // createDeadCodeEliminationPass, etc.
+#include <llvm/Transforms/Utils.h>  // createLowerSwitchPass, etc.
 
 // New-style passes for those removed from the legacy API in LLVM 20
 #include <llvm/Transforms/IPO/GlobalDCE.h>
@@ -144,12 +144,15 @@ static llvm::cl::opt< OptLevelType > OptLevel(
         clEnumValN(Aggressive,
                    "aggressive",
                    "Aggressive optimizations (not recommended)"),
-        clEnumValN(Custom,
-                   "custom",
-                   "Run only the passes specified by flags")),
+        clEnumValN(Custom, "custom", "Run only the passes specified by flags")),
     llvm::cl::init(Basic));
 
 // Per-pass CLI flags for --opt=custom mode
+static llvm::cl::opt< bool > LowerCppAllocationVariants(
+    "lower-cpp-allocation-variants",
+    llvm::cl::desc("Lower sized and aligned C++ allocation functions"),
+    llvm::cl::init(false));
+
 static llvm::cl::opt< bool > LowerCstExpr(
     "lower-cst-expr",
     llvm::cl::desc("Lower constant expressions to instructions"),
@@ -190,11 +193,10 @@ static llvm::cl::opt< bool > MarkInternalInline(
 /// The remaining legacy passes (LowerSwitch, LowerAtomic, DCE, etc.) are
 /// run via llvm::legacy::PassManager. This function handles only the passes
 /// that MUST use the new API.
-static void run_new_pm_passes(
-    llvm::Module& module,
-    OptLevelType opt_level,
-    const llvm::StringSet<>& exclude_set,
-    bool inline_all) {
+static void run_new_pm_passes(llvm::Module& module,
+                              OptLevelType opt_level,
+                              const llvm::StringSet<>& exclude_set,
+                              bool inline_all) {
   llvm::LoopAnalysisManager lam;
   llvm::FunctionAnalysisManager fam;
   llvm::CGSCCAnalysisManager cgam;
@@ -212,10 +214,9 @@ static void run_new_pm_passes(
   if (opt_level == Aggressive) {
     // Internalize: mark non-entry functions as internal
     if (exclude_set.find("*") == exclude_set.end()) {
-      mpm.addPass(llvm::InternalizePass(
-          [&](const llvm::GlobalValue& gv) {
-            return exclude_set.find(gv.getName()) != exclude_set.end();
-          }));
+      mpm.addPass(llvm::InternalizePass([&](const llvm::GlobalValue& gv) {
+        return exclude_set.find(gv.getName()) != exclude_set.end();
+      }));
     }
 
     // GlobalDCE — remove unused globals
@@ -225,8 +226,8 @@ static void run_new_pm_passes(
     mpm.addPass(llvm::GlobalOptPass());
 
     // JumpThreading — (conditional) constant propagation
-    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(
-        llvm::JumpThreadingPass()));
+    mpm.addPass(
+        llvm::createModuleToFunctionPassAdaptor(llvm::JumpThreadingPass()));
 
     // SCCP — sparse conditional constant propagation
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::SCCPPass()));
@@ -384,8 +385,12 @@ int main(int argc, char** argv) {
       // Lower constant expressions to instructions (ikos-pp -lower-cst-expr)
       pass_manager.add(ikos_pp::create_lower_cst_expr_pass());
 
-      // Model std::thread
-      // pass_manager.add(ikos_pp::create_model_std_thread_pass());
+      // Lower sized and aligned C++ allocation functions
+      // (ikos-pp -lower-cpp-allocation-variants)
+      pass_manager.add(ikos_pp::create_lower_cpp_allocation_variants_pass());
+
+      // Model std::thread (ikos-pp -model-std-thread)
+      pass_manager.add(ikos_pp::create_model_std_thread_pass());
 
       // Lower down select instructions (ikos-pp -lower-select)
       pass_manager.add(ikos_pp::create_lower_select_pass());
@@ -409,7 +414,11 @@ int main(int argc, char** argv) {
       // Lower constant expressions to instructions (ikos-pp -lower-cst-expr)
       pass_manager.add(ikos_pp::create_lower_cst_expr_pass());
 
-      // Model std::thread
+      // Lower sized and aligned C++ allocation functions
+      // (ikos-pp -lower-cpp-allocation-variants)
+      pass_manager.add(ikos_pp::create_lower_cpp_allocation_variants_pass());
+
+      // Model std::thread (ikos-pp -model-std-thread)
       pass_manager.add(ikos_pp::create_model_std_thread_pass());
 
       // Dead code elimination (opt -dce)
@@ -498,7 +507,11 @@ int main(int argc, char** argv) {
       // Lower constant expressions to instructions (ikos-pp -lower-cst-expr)
       pass_manager.add(ikos_pp::create_lower_cst_expr_pass());
 
-      // Model std::thread
+      // Lower sized and aligned C++ allocation functions
+      // (ikos-pp -lower-cpp-allocation-variants)
+      pass_manager.add(ikos_pp::create_lower_cpp_allocation_variants_pass());
+
+      // Model std::thread (ikos-pp -model-std-thread)
       pass_manager.add(ikos_pp::create_model_std_thread_pass());
 
       // Dead code elimination (opt -dce)
@@ -516,6 +529,8 @@ int main(int argc, char** argv) {
       pass_manager.add(ikos_pp::create_lower_select_pass());
     } else if (OptLevel == Custom) {
       // Custom mode: run only the passes requested by per-pass CLI flags
+      if (LowerCppAllocationVariants)
+        pass_manager.add(ikos_pp::create_lower_cpp_allocation_variants_pass());
       if (LowerCstExpr)
         pass_manager.add(ikos_pp::create_lower_cst_expr_pass());
       if (LowerSelect)

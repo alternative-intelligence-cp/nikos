@@ -161,9 +161,10 @@ public:
     LibcppThrow,
     LibcppBeginCatch,
     LibcppEndCatch,
-    LibcppUniquePtrMove, ///< std::unique_ptr move constructor / move-assign
-    LibcppCoroAlloc,    ///< llvm.coro.alloc / llvm.coro.begin (coroutine frame alloc)
-    LibcppCoroFree,     ///< llvm.coro.end / llvm.coro.destroy (coroutine frame free)
+    LibcppCoroAlloc, ///< llvm.coro.alloc / llvm.coro.begin (coroutine frame
+                     ///< alloc)
+    LibcppCoroFree,  ///< llvm.coro.end / llvm.coro.destroy (coroutine frame
+                     ///< free)
     _EndLibcppIntrinsic,
     _BeginPosixIntrinsic,
     LibcPthreadCreate,

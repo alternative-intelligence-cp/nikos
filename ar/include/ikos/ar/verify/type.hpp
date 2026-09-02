@@ -117,7 +117,7 @@ public:
   //  - integer types of the same bit-width (i.e, signed <-> unsigned)
   //  - pointer types (i.e, A* <-> B*)
   static bool is_implicit_bitcast(Type* a, Type* b) {
-    // LLVM 20 opaque pointers: allow implicit bitcast involving opaque types
+    // With opaque pointers, unknown types are translated to opaque types
     if (a->is_opaque() || b->is_opaque()) {
       return true;
     }
@@ -130,8 +130,8 @@ public:
   /// \brief Return true if the given call statement is a valid function call to
   /// the given function type.
   ///
-  /// Checks the return type and parameter types.
-  /// Does not check the called value type.
+  /// Checks the return type and parameter types, allowing implicit bitcasts
+  /// (see is_implicit_bitcast()). Does not check the called value type.
   static bool is_valid_call(ar::CallBase* call, ar::FunctionType* fun_ty);
 
 }; // end class TypeVerifier

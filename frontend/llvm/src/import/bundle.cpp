@@ -82,21 +82,20 @@ ar::GlobalVariable* BundleImporter::translate_global_variable(
     name = "ar." + name.substr(5);
   }
 
-
-
   // Extract the DWARF type from debug information
   llvm::SmallVector< llvm::DIGlobalVariableExpression*, 1 > dbgs;
   gv->getDebugInfo(dbgs);
 
   ar::Type* ar_pointee_type = nullptr;
-  if (dbgs.empty()) {
+  if (name == "ar.global_ctors" || name == "ar.global_dtors") {
+    ar_pointee_type = this->translate_global_cdtors_type(gv->getValueType());
+  } else if (dbgs.empty()) {
     // No debug info
 
     // Prefer signed integers, because most global variables without
     // debug information are strings (const char*)
     ar_pointee_type =
-        _ctx.type_imp->translate_type(gv->getValueType(),
-                                      ar::Signed);
+        _ctx.type_imp->translate_type(gv->getValueType(), ar::Signed);
   } else {
     // Use debug information to build the exact type
     llvm::DIGlobalVariable* di_gv = dbgs[0]->getVariable();
@@ -105,13 +104,14 @@ ar::GlobalVariable* BundleImporter::translate_global_variable(
     try {
       ar_pointee_type =
           _ctx.type_imp->translate_type(gv->getValueType(), di_type);
-    } catch (const TypeDebugInfoMismatch&) {
+    } catch (const TypeDebugInfoMismatch& e) {
       if (!this->_allow_debug_info_mismatch) {
-        throw;
+        throw TypeDebugInfoMismatch(std::string(e.what()) +
+                                    " (global variable '" +
+                                    gv->getName().str() + "')");
       }
       ar_pointee_type =
-          _ctx.type_imp->translate_type(gv->getValueType(),
-                                        ar::Signed);
+          _ctx.type_imp->translate_type(gv->getValueType(), ar::Signed);
     }
   }
 
@@ -128,6 +128,48 @@ ar::GlobalVariable* BundleImporter::translate_global_variable(
   ar_gv->set_frontend(gv);
   this->_globals.try_emplace(gv, ar_gv);
   return ar_gv;
+}
+
+ar::Type* BundleImporter::translate_global_cdtors_type(llvm::Type* type) {
+  auto array_type = llvm::dyn_cast< llvm::ArrayType >(type);
+  auto struct_type =
+      (array_type != nullptr)
+          ? llvm::dyn_cast< llvm::StructType >(array_type->getElementType())
+          : nullptr;
+
+  if (struct_type == nullptr || struct_type->getNumElements() != 3 ||
+      !struct_type->getElementType(0)->isIntegerTy() ||
+      !struct_type->getElementType(1)->isPointerTy() ||
+      !struct_type->getElementType(2)->isPointerTy()) {
+    // Unexpected layout
+    return _ctx.type_imp->translate_type(type, ar::Signed);
+  }
+
+  const llvm::StructLayout* struct_layout =
+      _ctx.llvm_data_layout.getStructLayout(struct_type);
+  auto offset = [&](unsigned i) {
+    return ar::ZNumber(struct_layout->getElementOffset(i).getFixedValue());
+  };
+
+  // { i32 priority, void ()* function, i8* data }
+  ar::Type* ctor_type = ar::FunctionType::get(this->_context,
+                                              ar::VoidType::get(this->_context),
+                                              ar::FunctionType::ParamTypes(),
+                                              /*is_var_arg=*/false);
+  ar::StructType::Layout layout = {
+      {offset(0),
+       _ctx.type_imp->translate_type(struct_type->getElementType(0),
+                                     ar::Signed)},
+      {offset(1), ar::PointerType::get(this->_context, ctor_type)},
+      {offset(2),
+       ar::PointerType::get(this->_context,
+                            ar::IntegerType::si8(this->_context))},
+  };
+  ar::StructType* ar_struct_type =
+      ar::StructType::create(this->_context, layout, struct_type->isPacked());
+  return ar::ArrayType::get(this->_context,
+                            ar_struct_type,
+                            ar::ZNumber(array_type->getNumElements()));
 }
 
 ar::Code* BundleImporter::translate_global_variable_initializer(
@@ -225,9 +267,10 @@ ar::Function* BundleImporter::translate_function_di(llvm::Function* fun,
 
   try {
     type = _ctx.type_imp->translate_function_type(fun, di_type);
-  } catch (const TypeDebugInfoMismatch&) {
+  } catch (const TypeDebugInfoMismatch& e) {
     if (!this->_allow_debug_info_mismatch) {
-      throw;
+      throw TypeDebugInfoMismatch(std::string(e.what()) + " (function '" +
+                                  fun->getName().str() + "')");
     }
     type = ar::cast< ar::FunctionType >(
         _ctx.type_imp->translate_type(fun->getFunctionType(), ar::Signed));

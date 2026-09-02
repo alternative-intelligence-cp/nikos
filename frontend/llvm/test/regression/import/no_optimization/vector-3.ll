@@ -3,7 +3,7 @@ source_filename = "vector-3.c"
 target datalayout = "e-m:o-i64:64-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx10.14.0"
 
-; CHECK-LABEL: // Bundle
+; CHECK-LABEL: Bundle
 ; CHECK: target-endianness = little-endian
 ; CHECK: target-pointer-size = 64 bits
 ; CHECK: target-triple = x86_64-apple-macosx10.14.0
@@ -13,18 +13,21 @@ target triple = "x86_64-apple-macosx10.14.0"
 ; CHECK: #1 !entry !exit {
 ; CHECK:   store @a, aggregate_zero, align 1
 ; CHECK: }
+; CHECK: }
 
 @b = common global <4 x i32> zeroinitializer, align 16, !dbg !6
-; CHECK: }
 ; CHECK: define <4 x si32>* @b, align 16, init {
 ; CHECK: #1 !entry !exit {
 ; CHECK:   store @b, aggregate_zero, align 1
+; CHECK: }
+; CHECK: }
 
 @c = common global <4 x i32> zeroinitializer, align 16, !dbg !13
-; CHECK: }
-; CHECK: }
 ; CHECK: define <4 x si32>* @c, align 16, init {
 ; CHECK: #1 !entry !exit {
+; CHECK:   store @c, aggregate_zero, align 1
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: noinline nounwind ssp uwtable
 define i32 @main() #0 !dbg !20 {
@@ -36,9 +39,6 @@ define i32 @main() #0 !dbg !20 {
   store <4 x i32> %4, <4 x i32>* @c, align 16, !dbg !26
   ret i32 0, !dbg !27
 }
-; CHECK:   store @c, aggregate_zero, align 1
-; CHECK: }
-; CHECK: }
 ; CHECK: define si32 @main() {
 ; CHECK: #1 !entry !exit {
 ; CHECK:   si32* $1 = allocate si32, 1, align 4
@@ -49,6 +49,10 @@ define i32 @main() #0 !dbg !20 {
 ; CHECK:   <4 x ui32> %5 = load %4, align 16
 ; CHECK:   <4 x ui32> %6 = %3 uadd %5
 ; CHECK:   <4 x si32> %7 = bitcast %6
+; CHECK:   store @c, %7, align 16
+; CHECK:   return 0
+; CHECK: }
+; CHECK: }
 
 attributes #0 = { noinline nounwind ssp uwtable "correctly-rounded-divide-sqrt-fp-math"="false" "disable-tail-calls"="false" "less-precise-fpmad"="false" "min-legal-vector-width"="0" "no-frame-pointer-elim"="true" "no-frame-pointer-elim-non-leaf" "no-infs-fp-math"="false" "no-jump-tables"="false" "no-nans-fp-math"="false" "no-signed-zeros-fp-math"="false" "no-trapping-math"="false" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "unsafe-fp-math"="false" "use-soft-float"="false" }
 

@@ -1,319 +1,234 @@
 #!/usr/bin/env python3
-"""
-Regenerate CHECK lines in IKOS regression test .ll files based on actual
-ikos-import LLVM 20 output.
+################################################################################
+#
+# Regenerate the CHECK lines of the ikos-import regression tests.
+#
+# Author: Alternative Intelligence (NIKOS)
+#
+# Contact: https://github.com/alternative-intelligence-cp/nikos
+#
+################################################################################
+"""Regenerate the CHECK lines of the ikos-import regression tests.
 
-Strategy:
-  1. Run ikos-import on the .ll file to get the actual AR output.
-  2. Parse the .ll file to find CHECK line blocks and their positions.
-  3. Split the actual AR output into lines.
-  4. Match CHECK blocks to AR output regions using anchors (function names,
-     bundle header, etc).
-  5. Replace old CHECK lines with new ones derived from the actual output.
+Each regression test is a LLVM assembly file (.ll) interleaved with FileCheck
+directives describing the expected Abstract Representation (AR). This tool runs
+ikos-import on a test and rewrites its CHECK lines from the actual output.
+
+The existing CHECK lines are aligned with the actual output using a sequence
+diff, so that each block of CHECK lines keeps its place next to the LLVM
+definition it documents. CHECK-LABEL lines are preserved when their label still
+matches the output.
+
+Review the resulting diff carefully: this tool makes the tests agree with the
+current output, it does not check that the output is correct.
 
 Usage:
-  python3 regen_checks.py <path-to-ll-file> [--dry-run] [--diff]
-  python3 regen_checks.py --batch <directory> [--dry-run] [--diff]
+  regen_checks.py <file.ll>... [--dry-run] [--diff] [--failing-only]
+  regen_checks.py --batch <directory>... [--dry-run] [--diff] [--failing-only]
+
+The paths of the tools are given with --ikos-import and --file-check, or with
+the environment variables IKOS_IMPORT and FILE_CHECK (defaults:
+build/frontend/llvm/ikos-import, and FileCheck or FileCheck-20 in the PATH).
 """
 
-import subprocess
-import sys
-import os
-import re
 import argparse
 import difflib
+import os
+import re
+import shutil
+import subprocess
+import sys
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IKOS_IMPORT = os.environ.get(
-    "IKOS_IMPORT",
-    os.path.expanduser("~/Workspace/REPOS/nikos/build_ci_test/frontend/llvm/ikos-import")
-)
-FILE_CHECK = os.environ.get(
-    "FILE_CHECK",
-    "/usr/lib/llvm-20/bin/FileCheck"
-)
-IKOS_OPTS = ["-format=text", "-order-globals", "-allow-dbg-mismatch"]
+    'IKOS_IMPORT',
+    os.path.join(REPO_ROOT, 'build', 'frontend', 'llvm', 'ikos-import'))
+FILE_CHECK = os.environ.get('FILE_CHECK',
+                            shutil.which('FileCheck') or
+                            shutil.which('FileCheck-20') or 'FileCheck')
 
-# Files known to have LLVM 20 import issues (skipped in runtest)
-SKIP_FILES = {"var-args.ll", "virtual-inheritance.ll", "vla.ll"}
+# Options used by the regression test scripts (see */runtest)
+IKOS_IMPORT_OPTS = ['-format=text', '-order-globals', '-allow-dbg-mismatch']
+
+CHECK_RE = re.compile(r'^;\s*(CHECK(?:-LABEL)?):\s?(.*)$')
 
 
-def get_actual_output(ll_path):
-    """Run ikos-import and return the AR text output as a list of lines."""
-    cmd = [IKOS_IMPORT] + IKOS_OPTS + [ll_path]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+def run_ikos_import(path):
+    '''Run ikos-import on the given test, return the output lines or None'''
+    try:
+        result = subprocess.run([IKOS_IMPORT] + IKOS_IMPORT_OPTS + [path],
+                                capture_output=True,
+                                text=True)
+    except OSError as e:
+        sys.exit('error: cannot run %s: %s' % (IKOS_IMPORT, e))
     if result.returncode != 0:
-        print(f"  WARNING: ikos-import failed on {ll_path}: {result.stderr[:200]}", file=sys.stderr)
+        sys.stderr.write('%s: ikos-import failed:\n%s\n' %
+                         (path, result.stderr.strip()))
         return None
-    return result.stdout.splitlines()
+    return [line for line in result.stdout.splitlines() if line.strip()]
 
 
-def run_filecheck(ll_path):
-    """Run FileCheck and return (passed, stderr)."""
-    cmd_import = [IKOS_IMPORT] + IKOS_OPTS + [ll_path]
-    cmd_check = [FILE_CHECK, ll_path]
-    p1 = subprocess.Popen(cmd_import, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    p2 = subprocess.Popen(cmd_check, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    p1.stdout.close()
-    _, stderr = p2.communicate()
-    p1.wait()
-    return p2.returncode == 0, stderr.decode()
+def run_file_check(path):
+    '''Run ikos-import and FileCheck on the given test, return True if it passes'''
+    try:
+        ikos_import = subprocess.Popen([IKOS_IMPORT] + IKOS_IMPORT_OPTS + [path],
+                                       stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL)
+    except OSError as e:
+        sys.exit('error: cannot run %s: %s' % (IKOS_IMPORT, e))
+    try:
+        file_check = subprocess.run([FILE_CHECK, path],
+                                    stdin=ikos_import.stdout,
+                                    capture_output=True)
+    except OSError as e:
+        ikos_import.kill()
+        sys.exit('error: cannot run %s: %s' % (FILE_CHECK, e))
+    finally:
+        ikos_import.stdout.close()
+        ikos_import.wait()
+    return ikos_import.returncode == 0 and file_check.returncode == 0
 
 
-def parse_ll_file(ll_path):
-    """Parse a .ll file, returning a list of (line, is_check, check_content).
+def regenerate(lines, actual):
+    '''Return the lines of the test with regenerated CHECK lines
 
-    is_check: True if the line is a ; CHECK line
-    check_content: the content after '; CHECK: ' or '; CHECK-LABEL: '
-    """
-    with open(ll_path, 'r') as f:
-        lines = f.readlines()
-
-    parsed = []
-    for line in lines:
-        stripped = line.rstrip('\n')
-        # Match ; CHECK-LABEL: or ; CHECK:
-        m = re.match(r'^;\s*CHECK-LABEL:\s*(.*)', stripped)
+    lines: the lines of the test file (without newline)
+    actual: the lines of the actual ikos-import output
+    '''
+    check_indices = []
+    check_kinds = []
+    expected = []
+    for i, line in enumerate(lines):
+        m = CHECK_RE.match(line)
         if m:
-            parsed.append((stripped, 'CHECK-LABEL', m.group(1)))
-            continue
-        m = re.match(r'^;\s*CHECK:\s?(.*)', stripped)
-        if m:
-            parsed.append((stripped, 'CHECK', m.group(1)))
-            continue
-        parsed.append((stripped, None, None))
+            check_indices.append(i)
+            check_kinds.append(m.group(1))
+            expected.append(m.group(2))
 
-    return parsed
+    # Align the expected lines with the actual lines. Each expected line is
+    # mapped to the actual lines replacing it; inserted lines are attached to
+    # the previous expected line.
+    if not expected:
+        # No CHECK line to align with: append the whole output
+        return lines + [format_check('CHECK', line) for line in actual]
 
-
-def group_check_blocks(parsed):
-    """Group consecutive CHECK lines into blocks, tracking their line indices."""
-    blocks = []
-    current_block = None
-
-    for i, (line, check_type, content) in enumerate(parsed):
-        if check_type in ('CHECK', 'CHECK-LABEL'):
-            if current_block is None:
-                current_block = {'start': i, 'end': i, 'lines': []}
-            current_block['end'] = i
-            current_block['lines'].append((i, check_type, content))
-        else:
-            if current_block is not None:
-                blocks.append(current_block)
-                current_block = None
-
-    if current_block is not None:
-        blocks.append(current_block)
-
-    return blocks
-
-
-def match_ar_to_checks(ar_lines, check_blocks):
-    """Match AR output lines to CHECK blocks.
-
-    Returns a list of (block, new_check_lines) pairs.
-
-    The strategy:
-      - The AR output is a flat sequence of lines.
-      - The CHECK blocks appear in the .ll file in the same order as
-        the corresponding AR output regions.
-      - We consume AR lines greedily: for each CHECK block, we find
-        how many AR lines it should span by looking at the first line
-        of the NEXT block (as a boundary), or use the remaining lines.
-    """
-    # Build anchor-to-AR-line mapping
-    # First, find all the "define" and "declare" lines in AR output
-    # as natural boundaries
-    ar_anchors = []
-    for i, line in enumerate(ar_lines):
-        stripped = line.strip()
-        if (stripped.startswith('define ') or
-            stripped.startswith('declare ') or
-            stripped.startswith('// Bundle') or
-            stripped.startswith('target-')):
-            ar_anchors.append((i, stripped))
-
-    return ar_lines  # We'll use a simpler approach below
-
-
-def rebuild_file(ll_path, ar_lines, dry_run=False, show_diff=False):
-    """Rebuild CHECK lines in the .ll file from actual AR output.
-
-    Approach: The AR output is a complete, ordered listing of the bundle.
-    The CHECK lines in the .ll file appear in the same order. We consume
-    AR lines sequentially, matching each CHECK line's expected content
-    against the next unconsumed AR line(s).
-
-    For CHECK-LABEL lines, we search forward in the AR output to find
-    the matching line (resynchronization point).
-    """
-    parsed = parse_ll_file(ll_path)
-
-    # Build the new file content
-    new_lines = []
-    ar_idx = 0  # Current position in AR output
-
-    # Skip empty lines at start of AR
-    while ar_idx < len(ar_lines) and ar_lines[ar_idx].strip() == '':
-        ar_idx += 1
-
-    for i, (orig_line, check_type, check_content) in enumerate(parsed):
-        if check_type is None:
-            # Non-CHECK line: keep as-is
-            new_lines.append(orig_line)
-            continue
-
-        if check_type == 'CHECK-LABEL':
-            # Find this label in the AR output (search forward)
-            found = False
-            for j in range(ar_idx, len(ar_lines)):
-                if ar_lines[j].strip() == check_content.strip():
-                    ar_idx = j + 1  # Consume past this line
-                    found = True
-                    break
-            # Keep the CHECK-LABEL line as-is (they match structural anchors)
-            new_lines.append(orig_line)
-            if not found:
-                print(f"  WARNING: CHECK-LABEL not found in AR output: {check_content}", file=sys.stderr)
-            continue
-
-        # Regular CHECK line
-        if ar_idx >= len(ar_lines):
-            # No more AR output — this CHECK line has no match
-            # Keep it (might be a trailing CHECK)
-            new_lines.append(orig_line)
-            continue
-
-        # Get the current AR line
-        ar_line = ar_lines[ar_idx]
-
-        # Advance past empty AR lines to find the next meaningful line
-        while ar_idx < len(ar_lines) and ar_lines[ar_idx].strip() == '':
-            ar_idx += 1
-            if ar_idx < len(ar_lines):
-                ar_line = ar_lines[ar_idx]
-
-        if ar_idx >= len(ar_lines):
-            new_lines.append(orig_line)
-            continue
-
-        ar_line = ar_lines[ar_idx]
-        ar_idx += 1
-
-        # Build the new CHECK line
-        # Preserve original indentation style
-        if ar_line.startswith(' '):
-            new_check = f"; CHECK: {ar_line}"
-        else:
-            new_check = f"; CHECK: {ar_line}"
-
-        new_lines.append(new_check)
-
-    # Show diff if requested
-    if show_diff:
-        old_lines = [p[0] for p in parsed]
-        diff = difflib.unified_diff(
-            [l + '\n' for l in old_lines],
-            [l + '\n' for l in new_lines],
-            fromfile=f"a/{os.path.basename(ll_path)}",
-            tofile=f"b/{os.path.basename(ll_path)}",
-            n=3
-        )
-        diff_text = ''.join(diff)
-        if diff_text:
-            print(diff_text)
-        else:
-            print(f"  No changes needed for {ll_path}")
-        return len(diff_text) > 0
-
-    if not dry_run:
-        with open(ll_path, 'w') as f:
-            for line in new_lines:
-                f.write(line + '\n')
-
-    return True
-
-
-def process_file(ll_path, dry_run=False, show_diff=False):
-    """Process a single .ll file."""
-    basename = os.path.basename(ll_path)
-    if basename in SKIP_FILES:
-        print(f"  SKIP (known issue): {basename}")
-        return True
-
-    # First check if it already passes
-    passed, _ = run_filecheck(ll_path)
-    if passed:
-        print(f"  OK (already passes): {basename}")
-        return True
-
-    # Get actual AR output
-    ar_lines = get_actual_output(ll_path)
-    if ar_lines is None:
-        print(f"  ERROR (ikos-import failed): {basename}")
-        return False
+    replacements = [[] for _ in expected]
+    matcher = difflib.SequenceMatcher(None, expected, actual, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == 'equal':
+            for k in range(i2 - i1):
+                replacements[i1 + k].append(actual[j1 + k])
+        elif tag == 'replace':
+            replacements[i1].extend(actual[j1:j2])
+        elif tag == 'insert':
+            # Inserted lines are attached to the previous expected line, or
+            # to the first one when the output starts with new lines
+            anchor = i1 - 1 if i1 > 0 else 0
+            replacements[anchor].extend(actual[j1:j2])
+        # 'delete': the expected lines are dropped
 
     # Rebuild the file
-    changed = rebuild_file(ll_path, ar_lines, dry_run=dry_run, show_diff=show_diff)
+    result = []
+    check = iter(zip(check_kinds, expected, replacements))
+    for i, line in enumerate(lines):
+        if not CHECK_RE.match(line):
+            result.append(line)
+            continue
+        kind, old, new = next(check)
+        if kind == 'CHECK-LABEL':
+            matches = [k for k, n in enumerate(new) if old in n]
+            if matches:
+                # The label still matches: keep it, and put the lines that
+                # precede it in the output before it
+                k = matches[0]
+                result.extend(format_check('CHECK', n) for n in new[:k])
+                result.append(line)
+                new = new[k + 1:]
+            elif new:
+                # The label changed: the first line becomes the new label
+                result.append(format_check('CHECK-LABEL', new[0]))
+                new = new[1:]
+            kind = 'CHECK'
+        result.extend(format_check(kind, n) for n in new)
+    return result
 
-    if not dry_run and not show_diff:
-        # Verify the fix
-        passed, stderr = run_filecheck(ll_path)
-        if passed:
-            print(f"  FIXED: {basename}")
-            return True
-        else:
-            print(f"  STILL FAILING after regen: {basename}")
-            # Print first few lines of error
-            for line in stderr.splitlines()[:5]:
-                print(f"    {line}")
-            return False
-    else:
-        status = "would change" if changed else "no changes"
-        print(f"  {status}: {basename}")
+
+def format_check(kind, text):
+    '''Return a CHECK line of the given kind'''
+    return '; %s: %s' % (kind, text) if text else '; %s:' % kind
+
+
+def process(path, dry_run=False, show_diff=False, failing_only=False):
+    '''Regenerate the CHECK lines of the given test, return True on success'''
+    if failing_only and run_file_check(path):
+        print('%s: passing, skipped' % path)
         return True
+
+    actual = run_ikos_import(path)
+    if actual is None:
+        return False
+
+    with open(path) as f:
+        lines = f.read().splitlines()
+    new_lines = regenerate(lines, actual)
+
+    if new_lines == lines:
+        print('%s: unchanged' % path)
+        return True
+
+    if show_diff:
+        sys.stdout.writelines(
+            difflib.unified_diff([l + '\n' for l in lines],
+                                 [l + '\n' for l in new_lines],
+                                 fromfile='a/' + os.path.basename(path),
+                                 tofile='b/' + os.path.basename(path)))
+
+    if dry_run:
+        print('%s: would be updated' % path)
+        return True
+
+    with open(path, 'w') as f:
+        f.write('\n'.join(new_lines) + '\n')
+
+    if run_file_check(path):
+        print('%s: updated' % path)
+        return True
+    else:
+        print('%s: updated, but FileCheck still fails' % path)
+        return False
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Regenerate CHECK lines for IKOS regression tests')
-    parser.add_argument('path', help='Path to .ll file or directory (with --batch)')
-    parser.add_argument('--batch', action='store_true', help='Process all .ll files in directory')
-    parser.add_argument('--dry-run', action='store_true', help='Do not modify files')
-    parser.add_argument('--diff', action='store_true', help='Show diff instead of modifying')
-    parser.add_argument('--failing-only', action='store_true', help='Only process failing tests')
+    parser = argparse.ArgumentParser(
+        description='Regenerate the CHECK lines of ikos-import regression tests')
+    parser.add_argument('paths', nargs='+', help='test files, or directories with --batch')
+    parser.add_argument('--batch', action='store_true', help='process every .ll file of the given directories')
+    parser.add_argument('--dry-run', action='store_true', help='do not modify the tests')
+    parser.add_argument('--diff', action='store_true', help='show the changes')
+    parser.add_argument('--failing-only', action='store_true', help='only regenerate failing tests')
+    parser.add_argument('--ikos-import', metavar='PATH', help='path to ikos-import')
+    parser.add_argument('--file-check', metavar='PATH', help='path to FileCheck')
     args = parser.parse_args()
 
-    if args.batch:
-        directory = args.path
-        ll_files = sorted([
-            os.path.join(directory, f)
-            for f in os.listdir(directory)
-            if f.endswith('.ll')
-        ])
-        results = {'fixed': 0, 'already_ok': 0, 'failed': 0, 'skipped': 0}
-        for ll_path in ll_files:
-            basename = os.path.basename(ll_path)
-            if basename in SKIP_FILES:
-                results['skipped'] += 1
-                print(f"  SKIP: {basename}")
-                continue
+    global IKOS_IMPORT, FILE_CHECK
+    if args.ikos_import:
+        IKOS_IMPORT = args.ikos_import
+    if args.file_check:
+        FILE_CHECK = args.file_check
 
-            if args.failing_only:
-                passed, _ = run_filecheck(ll_path)
-                if passed:
-                    results['already_ok'] += 1
-                    continue
+    paths = []
+    for path in args.paths:
+        if args.batch:
+            paths.extend(
+                os.path.join(path, f) for f in sorted(os.listdir(path)) if f.endswith('.ll'))
+        else:
+            paths.append(path)
 
-            ok = process_file(ll_path, dry_run=args.dry_run, show_diff=args.diff)
-            if ok:
-                results['fixed'] += 1
-            else:
-                results['failed'] += 1
-
-        print(f"\nSummary: {results['fixed']} fixed, {results['already_ok']} already ok, "
-              f"{results['failed']} failed, {results['skipped']} skipped")
-    else:
-        process_file(args.path, dry_run=args.dry_run, show_diff=args.diff)
+    ok = True
+    for path in paths:
+        ok = process(path, args.dry_run, args.diff, args.failing_only) and ok
+    return 0 if ok else 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

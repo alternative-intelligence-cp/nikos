@@ -3,7 +3,7 @@ source_filename = "constructors.cpp"
 target datalayout = "e-m:o-i64:64-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx10.14.0"
 
-; CHECK-LABEL: // Bundle
+; CHECK-LABEL: Bundle
 ; CHECK: target-endianness = little-endian
 ; CHECK: target-pointer-size = 64 bits
 ; CHECK: target-triple = x86_64-apple-macosx10.14.0
@@ -21,16 +21,16 @@ define i32 @_Z1fP6Vector(%class.Vector*) #0 !dbg !8 {
   %5 = load i32, i32* %4, align 4, !dbg !25
   ret i32 %5, !dbg !26
 }
-; CHECK: define si32 @_Z1fP6Vector(opaque* %1) {
+; CHECK: define si32 @_Z1fP6Vector({0: si32, 4: si32, 8: si32}* %1) {
 ; CHECK: #1 !entry !exit {
-; CHECK:   opaque** $2 = allocate opaque*, 1, align 8
-; CHECK:   opaque* %3 = bitcast %1
-; CHECK:   store $2, %3, align 8
-; CHECK:   opaque* %4 = load $2, align 8
-; CHECK:   {0: si32, 4: si32, 8: si32}* %5 = bitcast %4
-; CHECK:   opaque* %6 = ptrshift %5, 12 * 0, 1 * 4
-; CHECK:   si32* %7 = bitcast %6
-; CHECK:   si32 %8 = load %7, align 4
+; CHECK:   {0: si32, 4: si32, 8: si32}** $2 = allocate {0: si32, 4: si32, 8: si32}*, 1, align 8
+; CHECK:   store $2, %1, align 8
+; CHECK:   {0: si32, 4: si32, 8: si32}* %3 = load $2, align 8
+; CHECK:   si32* %4 = ptrshift %3, 12 * 0, 1 * 4
+; CHECK:   si32 %5 = load %4, align 4
+; CHECK:   return %5
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: noinline ssp uwtable
 define linkonce_odr void @_ZN6MasterC1Ev(%class.Master*) unnamed_addr #3 align 2 !dbg !42 {
@@ -41,14 +41,15 @@ define linkonce_odr void @_ZN6MasterC1Ev(%class.Master*) unnamed_addr #3 align 2
   call void @_ZN6MasterC2Ev(%class.Master* %3), !dbg !46
   ret void, !dbg !47
 }
-; CHECK:   return %8
-; CHECK: }
-; CHECK: }
-; CHECK: define void @_ZN6MasterC1Ev(opaque* %1) {
+; CHECK: define void @_ZN6MasterC1Ev({0: {0: si32, 4: si32, 8: si32}*, 8: si32*}* %1) {
 ; CHECK: #1 !entry !exit {
-; CHECK:   opaque** $2 = allocate opaque*, 1, align 8
-; CHECK:   opaque* %3 = bitcast %1
-; CHECK:   store $2, %3, align 8
+; CHECK:   {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}** $2 = allocate {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}*, 1, align 8
+; CHECK:   store $2, %1, align 8
+; CHECK:   {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}* %3 = load $2, align 8
+; CHECK:   call @_ZN6MasterC2Ev(%3)
+; CHECK:   return
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: noinline ssp uwtable
 define linkonce_odr void @_ZN6MasterC2Ev(%class.Master*) unnamed_addr #3 align 2 !dbg !48 {
@@ -74,40 +75,39 @@ define linkonce_odr void @_ZN6MasterC2Ev(%class.Master*) unnamed_addr #3 align 2
   call void @__ikos_assert(i32 %14), !dbg !62
   ret void, !dbg !63
 }
-; CHECK:   opaque** %4 = bitcast $2
-; CHECK:   opaque* %5 = load %4, align 8
-; CHECK:   void (opaque*)* %6 = bitcast @_ZN6MasterC2Ev
-; CHECK:   opaque* %7 = bitcast %5
-; CHECK:   call %6(%7)
+; CHECK: define void @_ZN6MasterC2Ev({0: {0: si32, 4: si32, 8: si32}*, 8: si32*}* %1) {
+; CHECK: #1 !entry successors={#2, #3} {
+; CHECK:   {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}** $2 = allocate {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}*, 1, align 8
+; CHECK:   store $2, %1, align 8
+; CHECK:   {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}* %3 = load $2, align 8
+; CHECK:   si8* %4 = call @ar.libcpp.new(12)
+; CHECK:   {0: si32, 4: si32, 8: si32}* %5 = bitcast %4
+; CHECK:   call @_ZN6VectorC1Eiii(%5, 1, 2, 3)
+; CHECK:   {0: si32, 4: si32, 8: si32}** %6 = ptrshift %3, 16 * 0, 1 * 0
+; CHECK:   store %6, %5, align 8
+; CHECK:   si8* %7 = call @ar.libcpp.new(4)
+; CHECK:   si32* %8 = bitcast %7
+; CHECK:   store %8, 4, align 4
+; CHECK:   si32** %9 = ptrshift %3, 16 * 0, 1 * 8
+; CHECK:   store %9, %8, align 8
+; CHECK:   {0: si32, 4: si32, 8: si32}** %10 = ptrshift %3, 16 * 0, 1 * 0
+; CHECK:   {0: si32, 4: si32, 8: si32}* %11 = load %10, align 8
+; CHECK:   si32 %12 = call @_Z1fP6Vector(%11)
+; CHECK: }
+; CHECK: #2 predecessors={#1} successors={#4} {
+; CHECK:   %12 sieq 2
+; CHECK:   ui1 %13 = 1
+; CHECK: }
+; CHECK: #3 predecessors={#1} successors={#4} {
+; CHECK:   %12 sine 2
+; CHECK:   ui1 %13 = 0
+; CHECK: }
+; CHECK: #4 !exit predecessors={#2, #3} {
+; CHECK:   ui32 %14 = zext %13
+; CHECK:   call @ar.ikos.assert(%14)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: }
-; CHECK: define void @_ZN6MasterC2Ev(opaque* %1) {
-; CHECK: #1 !entry successors={#2, #3} {
-; CHECK:   opaque** $2 = allocate opaque*, 1, align 8
-; CHECK:   opaque* %3 = bitcast %1
-; CHECK:   store $2, %3, align 8
-; CHECK:   opaque* %4 = load $2, align 8
-; CHECK:   opaque* (si64)* %5 = bitcast @ar.libcpp.new
-; CHECK:   opaque* %6 = call %5(12)
-; CHECK:   si8* %7 = bitcast %6
-; CHECK:   opaque* %8 = bitcast %7
-; CHECK:   void (opaque*, si32, si32, si32)* %9 = bitcast @_ZN6VectorC1Eiii
-; CHECK:   opaque* %10 = bitcast %8
-; CHECK:   call %9(%10, 1, 2, 3)
-; CHECK:   {0: opaque*, 8: opaque*}* %11 = bitcast %4
-; CHECK:   opaque** %12 = ptrshift %11, 16 * 0, 1 * 0
-; CHECK:   opaque* %13 = bitcast %8
-; CHECK:   opaque** %14 = bitcast %12
-; CHECK:   store %14, %13, align 8
-; CHECK:   opaque* (si64)* %15 = bitcast @ar.libcpp.new
-; CHECK:   opaque* %16 = call %15(4)
-; CHECK:   si8* %17 = bitcast %16
-; CHECK:   opaque* %18 = bitcast %17
-; CHECK:   si32* %19 = bitcast %18
-; CHECK:   store %19, 4, align 4
-; CHECK:   {0: opaque*, 8: opaque*}* %20 = bitcast %4
-; CHECK:   opaque** %21 = ptrshift %20, 16 * 0, 1 * 8
 
 ; Function Attrs: noinline nounwind ssp uwtable
 define linkonce_odr void @_ZN6VectorC1Eiii(%class.Vector*, i32, i32, i32) unnamed_addr #0 align 2 !dbg !64 {
@@ -130,23 +130,23 @@ define linkonce_odr void @_ZN6VectorC1Eiii(%class.Vector*, i32, i32, i32) unname
   call void @_ZN6VectorC2Eiii(%class.Vector* %9, i32 %10, i32 %11, i32 %12) #7, !dbg !73
   ret void, !dbg !74
 }
-; CHECK:   store %21, %18, align 8
-; CHECK:   {0: opaque*, 8: opaque*}* %22 = bitcast %4
-; CHECK:   opaque* %23 = ptrshift %22, 16 * 0, 1 * 0
-; CHECK:   opaque** %24 = bitcast %23
-; CHECK:   opaque* %25 = load %24, align 8
-; CHECK:   si32 (opaque*)* %26 = bitcast @_Z1fP6Vector
-; CHECK:   opaque* %27 = bitcast %25
-; CHECK:   si32 %28 = call %26(%27)
-; CHECK:   void (si32)* %29 = bitcast @ar.ikos.assert
+; CHECK: define void @_ZN6VectorC1Eiii({0: si32, 4: si32, 8: si32}* %1, si32 %2, si32 %3, si32 %4) {
+; CHECK: #1 !entry !exit {
+; CHECK:   {0: si32, 4: si32, 8: si32}** $5 = allocate {0: si32, 4: si32, 8: si32}*, 1, align 8
+; CHECK:   si32* $6 = allocate si32, 1, align 4
+; CHECK:   si32* $7 = allocate si32, 1, align 4
+; CHECK:   si32* $8 = allocate si32, 1, align 4
+; CHECK:   store $5, %1, align 8
+; CHECK:   store $6, %2, align 4
+; CHECK:   store $7, %3, align 4
+; CHECK:   store $8, %4, align 4
+; CHECK:   {0: si32, 4: si32, 8: si32}* %9 = load $5, align 8
+; CHECK:   si32 %10 = load $6, align 4
+; CHECK:   si32 %11 = load $7, align 4
+; CHECK:   si32 %12 = load $8, align 4
+; CHECK:   call @_ZN6VectorC2Eiii(%9, %10, %11, %12)
+; CHECK:   return
 ; CHECK: }
-; CHECK: #2 predecessors={#1} successors={#4} {
-; CHECK:   %28 sieq 2
-; CHECK:   ui1 %30 = 1
-; CHECK: }
-; CHECK: #3 predecessors={#1} successors={#4} {
-; CHECK:   %28 sine 2
-; CHECK:   ui1 %30 = 0
 ; CHECK: }
 
 ; Function Attrs: noinline nounwind ssp uwtable
@@ -175,36 +175,36 @@ define linkonce_odr void @_ZN6VectorC2Eiii(%class.Vector*, i32, i32, i32) unname
   store i32 %15, i32* %14, align 4, !dbg !88
   ret void, !dbg !90
 }
-; CHECK: #4 !exit predecessors={#2, #3} {
-; CHECK:   ui32 %31 = zext %30
-; CHECK:   si32 %32 = bitcast %31
-; CHECK:   call %29(%32)
-; CHECK:   return
-; CHECK: }
-; CHECK: }
-; CHECK: define void @_ZN6VectorC1Eiii(opaque* %1, si32 %2, si32 %3, si32 %4) {
+; CHECK: define void @_ZN6VectorC2Eiii({0: si32, 4: si32, 8: si32}* %1, si32 %2, si32 %3, si32 %4) {
 ; CHECK: #1 !entry !exit {
-; CHECK:   opaque** $5 = allocate opaque*, 1, align 8
+; CHECK:   {0: si32, 4: si32, 8: si32}** $5 = allocate {0: si32, 4: si32, 8: si32}*, 1, align 8
 ; CHECK:   si32* $6 = allocate si32, 1, align 4
 ; CHECK:   si32* $7 = allocate si32, 1, align 4
 ; CHECK:   si32* $8 = allocate si32, 1, align 4
-; CHECK:   opaque* %9 = bitcast %1
-; CHECK:   store $5, %9, align 8
+; CHECK:   store $5, %1, align 8
 ; CHECK:   store $6, %2, align 4
 ; CHECK:   store $7, %3, align 4
 ; CHECK:   store $8, %4, align 4
-; CHECK:   opaque** %10 = bitcast $5
-; CHECK:   opaque* %11 = load %10, align 8
-; CHECK:   si32 %12 = load $6, align 4
+; CHECK:   {0: si32, 4: si32, 8: si32}* %9 = load $5, align 8
+; CHECK:   si32* %10 = ptrshift %9, 12 * 0, 1 * 0
+; CHECK:   si32 %11 = load $6, align 4
+; CHECK:   store %10, %11, align 4
+; CHECK:   si32* %12 = ptrshift %9, 12 * 0, 1 * 4
 ; CHECK:   si32 %13 = load $7, align 4
-; CHECK:   si32 %14 = load $8, align 4
+; CHECK:   store %12, %13, align 4
+; CHECK:   si32* %14 = ptrshift %9, 12 * 0, 1 * 8
+; CHECK:   si32 %15 = load $8, align 4
+; CHECK:   store %14, %15, align 4
+; CHECK:   return
+; CHECK: }
+; CHECK: }
 
 declare void @__ikos_assert(i32) #5
-; CHECK:   void (opaque*, si32, si32, si32)* %15 = bitcast @_ZN6VectorC2Eiii
+; CHECK: declare void @ar.ikos.assert(ui32)
 
 ; Function Attrs: nobuiltin
 declare noalias i8* @_Znwm(i64) #4
-; CHECK:   opaque* %16 = bitcast %11
+; CHECK: declare si8* @ar.libcpp.new(ui64)
 
 ; Function Attrs: noinline norecurse ssp uwtable
 define i32 @main() #2 !dbg !27 {
@@ -215,15 +215,15 @@ define i32 @main() #2 !dbg !27 {
   call void @_ZN6MasterC1Ev(%class.Master* %2), !dbg !40
   ret i32 0, !dbg !41
 }
-; CHECK:   call %15(%16, %12, %13, %14)
-; CHECK:   return
-; CHECK: }
-; CHECK: }
-; CHECK: define void @_ZN6VectorC2Eiii(opaque* %1, si32 %2, si32 %3, si32 %4) {
+; CHECK: define si32 @main() {
 ; CHECK: #1 !entry !exit {
-; CHECK:   opaque** $5 = allocate opaque*, 1, align 8
-; CHECK:   si32* $6 = allocate si32, 1, align 4
-; CHECK:   si32* $7 = allocate si32, 1, align 4
+; CHECK:   si32* $1 = allocate si32, 1, align 4
+; CHECK:   {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}* $2 = allocate {0: {0: si32, 4: si32, 8: si32}*, 8: si32*}, 1, align 8
+; CHECK:   store $1, 0, align 4
+; CHECK:   call @_ZN6MasterC1Ev($2)
+; CHECK:   return 0
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: nounwind readnone speculatable
 declare void @llvm.dbg.declare(metadata, metadata, metadata) #1

@@ -83,7 +83,7 @@ define void @foo(i32) #0 !dbg !8 {
 ; CHECK: define void @foo(si32 %1) {
 ; CHECK: #1 !entry successors={#2} {
 ; CHECK:   si32* $2 = allocate si32, 1, align 4
-; CHECK:   si8** $3 = allocate si8*, 1, align 8
+; CHECK:   opaque** $3 = allocate opaque*, 1, align 8
 ; CHECK:   ui64* $4 = allocate ui64, 1, align 8
 ; CHECK:   si32* $5 = allocate si32, 1, align 4
 ; CHECK:   store $2, %1, align 4
@@ -91,39 +91,41 @@ define void @foo(i32) #0 !dbg !8 {
 ; CHECK:   ui32 %7 = load %6, align 4
 ; CHECK:   ui64 %8 = zext %7
 ; CHECK:   si8* %9 = call @ar.stacksave()
-; CHECK:   store $3, %9, align 8
-; CHECK:   si32* $10 = allocate si32, %8, align 16
+; CHECK:   opaque* %10 = bitcast %9
+; CHECK:   store $3, %10, align 8
+; CHECK:   si32* $11 = allocate si32, %8, align 16
 ; CHECK:   store $4, %8, align 8
 ; CHECK:   store $5, 0, align 4
 ; CHECK: }
 ; CHECK: #2 predecessors={#1, #3} successors={#3, #4} {
-; CHECK:   si32 %11 = load $5, align 4
-; CHECK:   si32 %12 = load $2, align 4
+; CHECK:   si32 %12 = load $5, align 4
+; CHECK:   si32 %13 = load $2, align 4
 ; CHECK: }
 ; CHECK: #3 predecessors={#2} successors={#2} {
-; CHECK:   %11 silt %12
-; CHECK:   si32 %13 = load $5, align 4
+; CHECK:   %12 silt %13
 ; CHECK:   si32 %14 = load $5, align 4
-; CHECK:   si32 %15 = %13 smul.nw %14
-; CHECK:   si32 %16 = load $5, align 4
-; CHECK:   si64 %17 = sext %16
-; CHECK:   si32* %18 = ptrshift $10, 4 * %17
-; CHECK:   store %18, %15, align 4
-; CHECK:   si32 %19 = load $5, align 4
-; CHECK:   si32 %20 = %19 sadd.nw 1
-; CHECK:   store $5, %20, align 4
+; CHECK:   si32 %15 = load $5, align 4
+; CHECK:   si32 %16 = %14 smul.nw %15
+; CHECK:   si32 %17 = load $5, align 4
+; CHECK:   si64 %18 = sext %17
+; CHECK:   si32* %19 = ptrshift $11, 4 * %18
+; CHECK:   store %19, %16, align 4
+; CHECK:   si32 %20 = load $5, align 4
+; CHECK:   si32 %21 = %20 sadd.nw 1
+; CHECK:   store $5, %21, align 4
 ; CHECK: }
 ; CHECK: #4 !exit predecessors={#2} {
-; CHECK:   %11 sige %12
-; CHECK:   si32 %21 = load $2, align 4
+; CHECK:   %12 sige %13
 ; CHECK:   si32 %22 = load $2, align 4
-; CHECK:   si32 %23 = %21 smul.nw %22
-; CHECK:   si32 %24 = load $2, align 4
-; CHECK:   si64 %25 = sext %24
-; CHECK:   si32* %26 = ptrshift $10, 4 * %25
-; CHECK:   store %26, %23, align 4
-; CHECK:   si8* %27 = load $3, align 8
-; CHECK:   call @ar.stackrestore(%27)
+; CHECK:   si32 %23 = load $2, align 4
+; CHECK:   si32 %24 = %22 smul.nw %23
+; CHECK:   si32 %25 = load $2, align 4
+; CHECK:   si64 %26 = sext %25
+; CHECK:   si32* %27 = ptrshift $11, 4 * %26
+; CHECK:   store %27, %24, align 4
+; CHECK:   si8** %28 = bitcast $3
+; CHECK:   si8* %29 = load %28, align 8
+; CHECK:   call @ar.stackrestore(%29)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: }

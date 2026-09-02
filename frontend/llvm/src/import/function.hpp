@@ -470,6 +470,10 @@ private:
   /// \brief Infer a default type, if no hints were found
   ar::Type* infer_default_type(llvm::Value*);
 
+  /// \brief Infer the type of the element indexed by a llvm::GetElementPtrInst
+  /// from the type of the base pointer, or return nullptr
+  ar::Type* infer_gep_element_type(llvm::GetElementPtrInst*);
+
   /// \brief Hint for a type
   struct TypeHint {
     /// \brief The type

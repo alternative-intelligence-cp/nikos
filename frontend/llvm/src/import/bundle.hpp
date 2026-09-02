@@ -102,6 +102,12 @@ public:
   /// ar::Code*
   ar::Code* translate_global_variable_initializer(llvm::GlobalVariable*);
 
+  /// \brief Translate the type of llvm.global_ctors and llvm.global_dtors
+  ///
+  /// With opaque pointers, the llvm type `[n x { i32, ptr, ptr }]` does not
+  /// carry the type of the constructors, `void ()*`.
+  ar::Type* translate_global_cdtors_type(llvm::Type*);
+
   /// \brief Translate a llvm::Function* into an ar::Function*
   ///
   /// Returns nullptr for intrinsics that should not be translated (e.g,

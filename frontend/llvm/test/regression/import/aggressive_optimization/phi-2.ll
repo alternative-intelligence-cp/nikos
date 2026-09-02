@@ -3,7 +3,7 @@ source_filename = "phi-2.c"
 target datalayout = "e-m:o-i64:64-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx10.14.0"
 
-; CHECK-LABEL: // Bundle
+; CHECK-LABEL: Bundle
 ; CHECK: target-endianness = little-endian
 ; CHECK: target-pointer-size = 64 bits
 ; CHECK: target-triple = x86_64-apple-macosx10.14.0
@@ -79,7 +79,7 @@ define i32 @main(i32, i8**) local_unnamed_addr #0 !dbg !8 {
 22:                                               ; preds = %.preheader
   ret i32 0, !dbg !64
 }
-; CHECK: define si32 @main(si32 %1, opaque* %2) {
+; CHECK: define si32 @main(si32 %1, si8** %2) {
 ; CHECK: #1 !entry successors={#2} {
 ; CHECK:   {0: si32, 4: {0: si32, 4: float}, 12: [10 x [10 x [9 x si32]]]}* $3 = allocate {0: si32, 4: {0: si32, 4: float}, 12: [10 x [10 x [9 x si32]]]}, 1, align 4
 ; CHECK:   si32* %4 = ptrshift $3, 3612 * 0, 1 * 4, 1 * 0
@@ -140,6 +140,9 @@ define i32 @main(i32, i8**) local_unnamed_addr #0 !dbg !8 {
 ; CHECK: #10 predecessors={#.preheader3} successors={#.preheader4} {
 ; CHECK:   %14 uige 9
 ; CHECK:   si32 %19 = %.01 sadd.nw 1
+; CHECK:   si32 %.01 = %19
+; CHECK: }
+; CHECK: }
 
 ; Function Attrs: nounwind readnone speculatable
 declare void @llvm.dbg.value(metadata, metadata, metadata) #1

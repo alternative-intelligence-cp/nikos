@@ -162,6 +162,7 @@ install(DIRECTORY include/
 # ikos-pp passes
 add_library(ikos-pp-lib
   src/pass/initialize.cpp
+  src/pass/lower_cpp_allocation_variants.cpp
   src/pass/lower_cst_expr.cpp
   src/pass/lower_select.cpp
   src/pass/mark_internal_inline.cpp
