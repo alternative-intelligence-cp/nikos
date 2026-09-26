@@ -71,8 +71,17 @@ std::unique_ptr< ar::DataLayout > translate_data_layout(
   std::unique_ptr< ar::DataLayout > ar_data_layout =
       ar::DataLayout::create(endianness, pointers);
 
-  // Set alignments of integers
-  for (unsigned bit_width : std::array< unsigned, 5 >{{1, 8, 16, 32, 64}}) {
+  // Set alignments of integers. Every width the target's layout may specify
+  // is sampled, i128 included: for a width the table does not hold, AR's
+  // find_alignment_info answers with the first larger entry, else the largest,
+  // exactly LLVM's rule -- so the two agree for every width only if every
+  // width LLVM specifies is in the table. Without 128 an `i128` under
+  // `i128:128` was aligned to 8 here and to 16 by LLVM, and `{ i128, i1 }`
+  // (the result of llvm.sadd.with.overflow.i128) was 24 bytes to AR against
+  // LLVM's 32: the import refused the module ("llvm type and ar type alloc
+  // size are different").
+  for (unsigned bit_width :
+       std::array< unsigned, 6 >{{1, 8, 16, 32, 64, 128}}) {
     ar_data_layout->set_integer_alignment(
         translate_data_layout_info(llvm_data_layout,
                                    llvm::IntegerType::get(ctx, bit_width)));
