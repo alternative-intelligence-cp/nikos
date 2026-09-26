@@ -385,18 +385,20 @@ private:
 
           if (rhs.is_machine_int()) {
             auto offset = rhs.machine_int().cast(bit_width, Unsigned);
-            AssignCst::create(lhs.var(),
-                              AddrOp::create(_ctx.mem_factory
-                                                 ->get_absolute_zero(),
-                                             MachineIntInterval(offset)));
+            this->_csts.add(
+                AssignCst::create(lhs.var(),
+                                  AddrOp::create(_ctx.mem_factory
+                                                     ->get_absolute_zero(),
+                                                 MachineIntInterval(offset))));
           } else if (rhs.is_machine_int_var()) {
             auto offset_intv =
                 this->_inv.normal().int_to_interval(rhs.var()).cast(bit_width,
                                                                     Unsigned);
-            AssignCst::create(lhs.var(),
-                              AddrOp::create(_ctx.mem_factory
-                                                 ->get_absolute_zero(),
-                                             offset_intv));
+            this->_csts.add(
+                AssignCst::create(lhs.var(),
+                                  AddrOp::create(_ctx.mem_factory
+                                                     ->get_absolute_zero(),
+                                                 offset_intv)));
           } else {
             ikos_unreachable("unexpected operand");
           }
