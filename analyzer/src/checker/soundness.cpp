@@ -471,11 +471,13 @@ std::vector< SoundnessChecker::CheckResult > SoundnessChecker::
                                              inv);
     }
     case ar::Intrinsic::LibcppNew:
-    case ar::Intrinsic::LibcppNewArray: {
+    case ar::Intrinsic::LibcppNewArray:
+    case ar::Intrinsic::LibcppCoroAlloc: {
       return {};
     }
     case ar::Intrinsic::LibcppDelete:
-    case ar::Intrinsic::LibcppDeleteArray: {
+    case ar::Intrinsic::LibcppDeleteArray:
+    case ar::Intrinsic::LibcppCoroFree: {
       return to_vector(this->check_free(call, call->argument(0), inv));
     }
     case ar::Intrinsic::LibcppAllocateException: {

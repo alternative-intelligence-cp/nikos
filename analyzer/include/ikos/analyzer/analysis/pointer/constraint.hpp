@@ -810,6 +810,13 @@ private:
         case ar::Intrinsic::LibcppDelete:
         case ar::Intrinsic::LibcppDeleteArray:
           break; // do nothing
+        case ar::Intrinsic::LibcppCoroAlloc: {
+          // a coroutine frame allocation is a dynamic allocation (its
+          // signature is malloc's), as the execution engine already reads it
+          this->process_dyn_alloc(s);
+        } break;
+        case ar::Intrinsic::LibcppCoroFree:
+          break; // do nothing (a free, as delete)
         case ar::Intrinsic::LibcppAllocateException: {
           this->process_dyn_alloc(s);
         } break;

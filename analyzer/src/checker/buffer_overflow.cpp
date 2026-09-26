@@ -742,6 +742,8 @@ std::vector< BufferOverflowChecker::CheckResult > BufferOverflowChecker::
     case ar::Intrinsic::LibcppNewArray:
     case ar::Intrinsic::LibcppDelete:
     case ar::Intrinsic::LibcppDeleteArray:
+    case ar::Intrinsic::LibcppCoroAlloc:
+    case ar::Intrinsic::LibcppCoroFree:
     case ar::Intrinsic::LibcppAllocateException:
     case ar::Intrinsic::LibcppFreeException:
     case ar::Intrinsic::LibcppThrow:

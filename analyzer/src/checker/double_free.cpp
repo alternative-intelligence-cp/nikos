@@ -203,6 +203,7 @@ boost::optional< DoubleFreeChecker::CheckResult > DoubleFreeChecker::
     case ar::Intrinsic::LibcFclose:
     case ar::Intrinsic::LibcppDelete:
     case ar::Intrinsic::LibcppDeleteArray:
+    case ar::Intrinsic::LibcppCoroFree:
     case ar::Intrinsic::LibcppFreeException: {
       return this->check_double_free(call, call->argument(0), inv);
     }
