@@ -2405,15 +2405,18 @@ public:
       for (auto it = call->arg_begin(), et = call->arg_end(); it != et; ++it) {
         ar::Value* arg = *it;
 
-        if (!isa< ar::InternalVariable >(arg) ||
-            !isa< ar::PointerType >(arg->type())) {
+        // A pointer argument can be an internal variable, or the address of
+        // a local or a global variable passed directly (upstream IKOS #294:
+        // `scanf("%d", &x)` passes `$x`). All three can be written through.
+        if (!isa< ar::PointerType >(arg->type()) ||
+            !(isa< ar::InternalVariable >(arg) ||
+              isa< ar::LocalVariable >(arg) ||
+              isa< ar::GlobalVariable >(arg))) {
           continue;
         }
 
-        auto iv = cast< ar::InternalVariable >(arg);
-        Variable* ptr = this->_var_factory.get_internal(iv);
-
         this->init_global_operand(arg);
+        Variable* ptr = this->_lit_factory.get_scalar(arg).var();
         this->refine_addresses(ptr);
 
         if (this->_inv.normal().nullity_is_null(ptr)) {
