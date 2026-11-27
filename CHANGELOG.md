@@ -6,6 +6,30 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
+## [2.4.1] — unreleased
+
+### Fixed
+
+- Analysis engine: a call to an unknown function now forgets the memory
+  reachable from a pointer argument that is the address of a local or a global
+  variable, not only from an internal variable (upstream
+  [NASA-SW-VnV/ikos#294](https://github.com/NASA-SW-VnV/ikos/issues/294):
+  `scanf("%zu", &n)` left `n` at its old value). The same holds for a
+  variadic argument and for an indirect call to external functions. New
+  tests: `boa/test-72-unsafe.c`, `boa/test-73-unsafe.ll`,
+  `boa/test-74-unsafe.ll`.
+- Analysis engine: a `malloc` with a constant size may return NULL again; the
+  write that marks the new storage uninitialized no longer makes the pointer
+  non-null (upstream
+  [NASA-SW-VnV/ikos#330](https://github.com/NASA-SW-VnV/ikos/issues/330)).
+  New test: `null/test-10-unsafe.c`.
+- Pointer pre-analysis: the constraint built for `inttoptr` is added, so a
+  pointer made from an integer has a points-to set under `--proc=intra`.
+- LLVM frontend: the AR data layout's integer alignments include `i128`, as
+  LLVM's x86-64 layout does.
+- Analysis engine and checkers: the coroutine allocation intrinsics are
+  handled in every intrinsic switch instead of reaching `ikos_unreachable`.
+
 ## [2.4.0] — 2026-09-02
 
 ### Fixed
@@ -257,8 +281,10 @@ No functional changes to the analyzer itself.
 
 - **`gauge.hpp` `operator=(Number)` member name typo** — `GaugeBound::operator=`
   assigned to `this->_n` (non-existent); corrected to `this->_cst`. Equivalent
-  to upstream fix in [NASA-SW-VnV/ikos#332](https://github.com/NASA-SW-VnV/ikos/pull/332)
-  which merged after our fork point.
+  to the upstream fix proposed in [NASA-SW-VnV/ikos#332](https://github.com/NASA-SW-VnV/ikos/pull/332),
+  which was closed unmerged and resubmitted as
+  [NASA-SW-VnV/ikos#335](https://github.com/NASA-SW-VnV/ikos/pull/335), still
+  open (upstream `master` still assigns `_n`).
 
 - **CI workflows** — `ikos --version` verification step replaced with
   `ikos-analyzer --help` (the Python wrapper's shebang is baked to the
