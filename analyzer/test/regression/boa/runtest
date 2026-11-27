@@ -289,8 +289,10 @@ if __name__ == '__main__':
                options=['-add-partitioning-variables',
                         '-enable-partitioning-domain']))
     t.add(Test('test-70.c', 'test-70.c', 'boa', 'safe'))
+    t.add(Test('test-71.c', 'test-71.c', 'boa', 'safe'))
     t.add(Test('test-72-unsafe.c', 'test-72-unsafe.c (ikos#294)', 'boa', 'unsafe',
                line_checks=[(14, 'warning')]))
     t.add(Test('test-73-unsafe.ll', 'test-73-unsafe.ll (variadic extern)', 'boa', 'unsafe'))
     t.add(Test('test-74-unsafe.ll', 'test-74-unsafe.ll (indirect call)', 'boa', 'unsafe'))
+    t.add(Test('test-75.c', 'test-75.c (ikos#340, zero fill from a variable)', 'boa', 'safe'))
     t.run()

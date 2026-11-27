@@ -23,6 +23,13 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   non-null (upstream
   [NASA-SW-VnV/ikos#330](https://github.com/NASA-SW-VnV/ikos/issues/330)).
   New test: `null/test-10-unsafe.c`.
+- Analysis engine: a `memset` with a constant size and a non-constant fill
+  value no longer reaches `ikos_unreachable` (an abort in a debug build,
+  undefined behaviour in a release build): `ValueDomain::mem_set` tested the
+  size where it meant the fill value (upstream
+  [NASA-SW-VnV/ikos#340](https://github.com/NASA-SW-VnV/ikos/issues/340),
+  fixed by PR [#342](https://github.com/NASA-SW-VnV/ikos/pull/342)). New
+  tests: `boa/test-71.c` (upstream's) and `boa/test-75.c`.
 - Pointer pre-analysis: the constraint built for `inttoptr` is added, so a
   pointer made from an integer has a points-to set under `--proc=intra`.
 - LLVM frontend: the AR data layout's integer alignments include `i128`, as
