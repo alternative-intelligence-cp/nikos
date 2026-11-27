@@ -42,7 +42,7 @@
 cmake_minimum_required(VERSION 3.14 FATAL_ERROR)
 
 project(nikos
-  VERSION 2.4.0
+  VERSION 2.4.1
   LANGUAGES C CXX)
 
 set(PACKAGE_VERSION "${PROJECT_VERSION}")

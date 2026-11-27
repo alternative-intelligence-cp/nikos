@@ -6,7 +6,7 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
-## [2.4.1] — unreleased
+## [2.4.1] — 2026-11-27
 
 ### Fixed
 
