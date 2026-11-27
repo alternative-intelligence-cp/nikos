@@ -75,4 +75,6 @@ if __name__ == '__main__':
                line_checks=[(7, 'error')]))
     t.add(Test('test-9-unsafe.c', 'test-9-unsafe.c', 'nullity', 'error',
                line_checks=[(6, 'error')]))
+    t.add(Test('test-10-unsafe.c', 'test-10-unsafe.c (ikos#330)', 'nullity', 'unsafe',
+               line_checks=[(6, 'warning')]))
     t.run()

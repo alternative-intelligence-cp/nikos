@@ -264,6 +264,11 @@ public:
       // we mark the storage as uninitialized by assigning it
       // the undefined value.
       this->_inv.normal().mem_write(ptr, ScalarLit::undefined(), alloc_size);
+      // mem_write asserts that `ptr` is non-null, which would turn an
+      // allocation that may fail (malloc) into one that never does
+      // (upstream IKOS #330). The write only initializes the new storage, so
+      // the pointer keeps the nullity it was allocated with.
+      this->_inv.normal().nullity_set(ptr, nullity);
     }
 
     if (this->_opts.test(ExecutionEngine::UpdateAllocSizeVar)) {
