@@ -77,4 +77,8 @@ if __name__ == '__main__':
                line_checks=[(6, 'error')]))
     t.add(Test('test-10-unsafe.c', 'test-10-unsafe.c (ikos#330)', 'nullity', 'unsafe',
                line_checks=[(6, 'warning')]))
+    t.add(Test('test-11-printf-aggressive.c',
+               'test-11-printf-aggressive.c (opt_level=aggressive)',
+               'nullity', 'error', opt_level='aggressive',
+               line_checks=[(4, 'error')]))
     t.run()

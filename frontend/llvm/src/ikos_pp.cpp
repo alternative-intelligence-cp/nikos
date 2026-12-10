@@ -517,14 +517,6 @@ int main(int argc, char** argv) {
       // Dead code elimination (opt -dce)
       pass_manager.add(llvm::createDeadCodeEliminationPass());
 
-      // After lowering constant expressions we remove all
-      // side-effect-free printf-like functions. This can trigger the
-      // removal of global strings that only feed them.
-      pass_manager.add(ikos_pp::create_remove_printf_calls_pass());
-
-      // Dead code elimination (opt -dce)
-      pass_manager.add(llvm::createDeadCodeEliminationPass());
-
       // Lower down select instructions (ikos-pp -lower-select)
       pass_manager.add(ikos_pp::create_lower_select_pass());
     } else if (OptLevel == Custom) {

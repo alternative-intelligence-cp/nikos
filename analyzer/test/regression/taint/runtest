@@ -108,4 +108,8 @@ if __name__ == '__main__':
                'literal_arguments.c (literals passed to sources and unknown functions, safe)',
                'taint', 'safe'))
 
+    t.add(Test('printf_aggressive.c',
+               'printf_aggressive.c (getenv->printf under --opt=aggressive)',
+               'taint', 'error', opt_level='aggressive',
+               line_checks=[(7, 'error')]))
     t.run()
