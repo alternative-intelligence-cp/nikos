@@ -280,6 +280,36 @@ DoubleFreeChecker::CheckResult DoubleFreeChecker::check_double_free(
 
   info.put("points_to", points_to_info);
 
+  // Check that the pointer offset is zero (freeing at a non-zero offset is UB)
+  auto offset = inv.normal().pointer_offset_to_interval(ptr.var());
+  MachineInt zero = MachineInt::zero(offset.bit_width(), offset.sign());
+  if (!offset.contains(zero)) {
+    info.put("non_zero_offset", true);
+    if (inv.normal().nullity_is_non_null(ptr.var())) {
+      if (auto msg = this->display_double_free_check(Result::Error, call)) {
+        *msg << ": non-zero offset in free()\n";
+      }
+      return {CheckKind::Free, Result::Error, {pointer}, info};
+    } else {
+      if (auto msg = this->display_double_free_check(Result::Warning, call)) {
+        *msg << ": possible non-zero offset in free()\n";
+      }
+      return {CheckKind::Free,
+              all_error ? Result::Error : Result::Warning,
+              {pointer},
+              info};
+    }
+  } else if (!offset.is_zero()) {
+    info.put("non_zero_offset", true);
+    if (auto msg = this->display_double_free_check(Result::Warning, call)) {
+      *msg << ": possible non-zero offset in free()\n";
+    }
+    return {CheckKind::Free,
+            all_error ? Result::Error : Result::Warning,
+            {pointer},
+            info};
+  }
+
   if (all_error) {
     // Unsafe
     return {CheckKind::Free, Result::Error, {pointer}, info};

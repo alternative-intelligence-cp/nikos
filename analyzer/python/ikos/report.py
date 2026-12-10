@@ -2080,7 +2080,14 @@ def generate_double_free_message(report, verbosity):
     # make the output deterministic
     points_to.sort()
 
-    if all_dyn_alloc:
+    if info.get('non_zero_offset'):
+        if report.status == Result.WARNING:
+            s = 'memory deallocation might be invalid: pointer might have non-zero offset'
+        elif report.status == Result.ERROR:
+            s = 'invalid memory deallocation: pointer has non-zero offset'
+        else:
+            assert False, 'unexpected status'
+    elif all_dyn_alloc:
         if report.status == Result.WARNING:
             s = 'possible double free'
         elif report.status == Result.ERROR:

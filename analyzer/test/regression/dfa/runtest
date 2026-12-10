@@ -56,4 +56,6 @@ if __name__ == '__main__':
     t.add(Test('test-3-delete.cpp', 'test-3-delete.cpp', 'dfa', 'error'))
     t.add(Test('test-4-safe.c', 'test-4-safe.c', 'dfa', 'safe'))
     t.add(Test('test-5-delete-array.cpp', 'test-5-delete-array.cpp', 'dfa', 'error'))
+    t.add(Test('test-6-offset-error.c', 'test-6-offset-error.c (upstream #344)',
+               'dfa', 'error', line_checks=[(5, 'error')]))
     t.run()
