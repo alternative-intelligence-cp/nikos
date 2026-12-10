@@ -41,6 +41,10 @@
  *
  ******************************************************************************/
 
+#include <set>
+
+#include <llvm/ADT/StringRef.h>
+
 #include "data_layout.hpp"
 
 namespace ikos {
@@ -80,8 +84,23 @@ std::unique_ptr< ar::DataLayout > translate_data_layout(
   // (the result of llvm.sadd.with.overflow.i128) was 24 bytes to AR against
   // LLVM's 32: the import refused the module ("llvm type and ar type alloc
   // size are different").
-  for (unsigned bit_width :
-       std::array< unsigned, 6 >{{1, 8, 16, 32, 64, 128}}) {
+  std::set< unsigned > int_bit_widths{1, 8, 16, 32, 64, 128};
+  llvm::StringRef dl_str = llvm_data_layout.getStringRepresentation();
+  while (!dl_str.empty()) {
+    auto split = dl_str.split('-');
+    llvm::StringRef spec = split.first;
+    dl_str = split.second;
+    if (spec.starts_with("i")) {
+      llvm::StringRef width_str = spec.drop_front(1).split(':').first;
+      unsigned width = 0;
+      if (!width_str.empty() && !width_str.getAsInteger(10, width) &&
+          width >= llvm::IntegerType::MIN_INT_BITS &&
+          width <= llvm::IntegerType::MAX_INT_BITS) {
+        int_bit_widths.insert(width);
+      }
+    }
+  }
+  for (unsigned bit_width : int_bit_widths) {
     ar_data_layout->set_integer_alignment(
         translate_data_layout_info(llvm_data_layout,
                                    llvm::IntegerType::get(ctx, bit_width)));
