@@ -88,6 +88,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   (`_ZNSt3__16threadC2B8ne200100EOS0_`, the name real libc++ 20 headers
   produce); the previous check matched only the untagged name. New test:
   `concurrency/test-36-libcpp-thread-move-tagged.ll`.
+- Tests (review fix): `concurrency/test-30-libcpp-unique-lock-move-assign-dtor.ll`
+  now runs its guards in a thread start routine given as an entry point.
+  Before, its only function was `main` with no thread, so the write was never
+  suspicious and the test passed even on a build that recognised no libc++
+  name (it passes on v2.4.1's binaries).
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

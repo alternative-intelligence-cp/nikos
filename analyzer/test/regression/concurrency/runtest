@@ -238,7 +238,7 @@ if __name__ == '__main__':
     # test-30: libc++ std::__1::unique_lock move assignment preserving lock across ~a()
     t.add(Test('test-30-libcpp-unique-lock-move-assign-dtor.ll',
                'test-30-libcpp-unique-lock-move-assign-dtor.ll',
-               'concurrency', 'safe'))
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv']))
 
     # test-33: libc++ ABI-tagged lock_guard adopting a locked mutex; its
     # destructor releases the mutex, so the second write is a race
