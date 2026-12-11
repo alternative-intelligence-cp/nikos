@@ -23,7 +23,8 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `taint/printf_aggressive.c`, `null/test-11-printf-aggressive.c`.
 - LLVM frontend: `DataLayout` now samples every integer width specified in the
   LLVM data layout (including `i256` and wider) instead of a fixed table,
-  preserving `i128` behaviour. New test: `import/i256-overflow.ll`.
+  preserving `i128` behaviour. New test:
+  `frontend/llvm/test/regression/import/no_optimization/i256-overflow.ll`.
 - Analysis engine: `realloc` now preserves `Nullity::top()` after `mem_copy`,
   modeling that `realloc` may return `NULL` (upstream
   [NASA-SW-VnV/ikos#343](https://github.com/NASA-SW-VnV/ikos/issues/343)).
