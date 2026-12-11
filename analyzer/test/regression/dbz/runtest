@@ -59,4 +59,7 @@ if __name__ == '__main__':
                line_checks=[(16, 'error')]))
     t.add(Test('test-4-unsafe.c', 'test-4-unsafe.c', 'dbz', 'error',
                line_checks=[(6, 'error')]))
+    t.add(Test('test-5-std-thread-functor.cpp', 'test-5-std-thread-functor.cpp',
+               ['dbz', 'nullity'], 'error',
+               line_checks=[(14, 'ok'), (15, 'error')]))
     t.run()

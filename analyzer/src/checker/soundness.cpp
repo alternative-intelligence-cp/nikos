@@ -207,6 +207,10 @@ std::vector< SoundnessChecker::CheckResult > SoundnessChecker::check_call(
         checks.push_back(check);
       }
     } else if (callee->is_declaration()) {
+      if (callee->name() == "__ikos_pthread_create_wrapper") {
+        // Synthetic marker inserted by ModelStdThreadPass; no runtime call.
+        continue;
+      }
       checks.push_back(this->check_unknown_extern_call(call, callee, inv));
     } else if (callee->is_definition()) {
       // This is sound

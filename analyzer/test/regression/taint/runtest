@@ -112,4 +112,8 @@ if __name__ == '__main__':
                'printf_aggressive.c (getenv->printf under --opt=aggressive)',
                'taint', 'error', opt_level='aggressive',
                line_checks=[(7, 'error')]))
+    t.add(Test('std_thread_functor.cpp',
+               'std_thread_functor.cpp (functor pointer to tainted buffer across std::thread)',
+               'taint', 'error',
+               line_checks=[(21, 'error')]))
     t.run()

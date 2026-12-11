@@ -114,6 +114,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   checks the race line in `main`, at `--opt=basic` and `--opt=none`. Its
   `unsafe` verdict came only from the false positive in `bits/std_thread.h`
   noted for test-20, so it passed while the race was missed.
+- Analysis engine and soundness checker (review fix): treat the synthetic
+  `__ikos_pthread_create_wrapper` marker inserted by `ModelStdThreadPass` as a
+  side-effect-free no-op instead of an unknown external call. Inserting the
+  wrapper in the caller of `std::thread` previously forgot memory reachable
+  from the callable argument, dropping real taint and division-by-zero errors
+  that `v2.4.1` caught and introducing false-positive pointer warnings in user
+  code. New tests: `taint/std_thread_functor.cpp`,
+  `dbz/test-5-std-thread-functor.cpp`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

@@ -1934,6 +1934,11 @@ public:
 
     if (fun->is_intrinsic()) {
       this->exec_intrinsic_call(call, fun->intrinsic_id());
+    } else if (fun->name() == "__ikos_pthread_create_wrapper") {
+      // Synthetic marker inserted by ModelStdThreadPass for ConcurrencyChecker.
+      // It never executes at runtime, does not modify memory through its
+      // pointer arguments, and does not throw exceptions.
+      return;
     } else {
       this->exec_unknown_extern_call(call);
     }
