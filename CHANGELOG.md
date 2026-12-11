@@ -151,6 +151,16 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `concurrency/test-44-timed-mutex-release-scoped.cpp`,
   `concurrency/test-45-timed-mutex-release-unlock-race.cpp`,
   `concurrency/test-46-libcpp-tagged-release-shared-recursive.ll`.
+- Analysis engine (review fix): propagate memory taint from the old allocation
+  to the new allocation in `NumericalExecutionEngine::exec_realloc`, and avoid
+  calling `exec_free` (`mem_forget_reachable` and `Lifetime::deallocated()`) on
+  the input pointer. Because `realloc` leaves the original block allocated and
+  unmodified on `NULL` failure and `ValueDomain` is non-relational between
+  `nullity(lhs)` and `lifetime(old)`, join the old block's lifetime with
+  `Lifetime::deallocated()` (`Lifetime::top()`) without forgetting its memory or
+  taint, eliminating both the lost taint on failure/success and the false
+  double-free `error` on `if (!q) free(p);`. New tests:
+  `taint/realloc_propagation.c`, `dfa/test-8-realloc-null-free.c`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

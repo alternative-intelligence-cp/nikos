@@ -116,4 +116,8 @@ if __name__ == '__main__':
                'std_thread_functor.cpp (functor pointer to tainted buffer across std::thread)',
                'taint', 'error',
                line_checks=[(21, 'error')]))
+    t.add(Test('realloc_propagation.c',
+               'realloc_propagation.c (taint preserved on realloc failure and success)',
+               'taint', 'error',
+               line_checks=[(19, 'error'), (23, 'error')]))
     t.run()

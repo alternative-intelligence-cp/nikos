@@ -62,4 +62,9 @@ if __name__ == '__main__':
     # the per-location check, not as a non-zero-offset free
     t.add(Test('test-7-free-inttoptr.c', 'test-7-free-inttoptr.c',
                'dfa', 'error'))
+    # test-8: freeing the original pointer after realloc returns NULL must not
+    # be reported as a definite double-free error
+    t.add(Test('test-8-realloc-null-free.c',
+               'test-8-realloc-null-free.c (free(p) after failed realloc)',
+               'dfa', 'unsafe', line_checks=[(10, 'warning'), (13, 'ok')]))
     t.run()

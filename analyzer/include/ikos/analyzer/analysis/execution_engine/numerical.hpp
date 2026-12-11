@@ -3145,24 +3145,67 @@ private:
     const ScalarLit& ptr = this->_lit_factory.get_scalar(call->argument(0));
     const ScalarLit& size = this->_lit_factory.get_scalar(call->argument(1));
 
+    if (ptr.is_undefined() || size.is_undefined()) {
+      this->_inv.set_normal_flow_to_bottom();
+      return;
+    }
+
+    PointsToSet old_addrs = PointsToSet::bottom();
+    bool ptr_definitely_non_null = false;
+    bool ptr_maybe_non_null = false;
+
+    if (ptr.is_pointer_var()) {
+      this->_inv.normal().uninit_assert_initialized(ptr.var());
+      this->_inv.normal().normalize();
+      if (this->_inv.is_normal_flow_bottom()) {
+        return;
+      }
+
+      Nullity ptr_nullity = this->_inv.normal().nullity_to_nullity(ptr.var());
+      ptr_definitely_non_null = ptr_nullity.is_non_null();
+      ptr_maybe_non_null = !ptr_nullity.is_null() && !ptr_nullity.is_bottom();
+
+      if (ptr_maybe_non_null) {
+        this->refine_addresses(ptr.var());
+        old_addrs = this->_inv.normal().pointer_to_points_to(ptr.var());
+        if (ptr_definitely_non_null && old_addrs.size() == 1 &&
+            !isa< DynAllocMemoryLocation >(*old_addrs.begin())) {
+          // realloc() on a non-null, non-heap pointer is undefined behavior
+          this->_inv.set_normal_flow_to_bottom();
+          return;
+        }
+      }
+    } else {
+      ikos_assert_msg(ptr.is_null(), "unexpected pointer operand");
+    }
+
+    // Snapshot source taint before allocate_memory(), in case `call` is inside
+    // a loop where `ptr` already aliases `new_addr`.
+    bool src_must_tainted =
+        ptr_definitely_non_null && this->taint_enabled() &&
+        this->_inv.normal().taint_is_memory_tainted(ptr.var());
+    bool src_may_tainted =
+        ptr_maybe_non_null && this->taint_enabled() &&
+        this->_inv.normal().taint_is_memory_possibly_tainted(ptr.var());
+
     // Allocate the memory
+    MemoryLocation* new_addr = nullptr;
     if (call->has_result()) {
       const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
       ikos_assert_msg(lhs.is_pointer_var(),
                       "left hand side is not a pointer variable");
 
-      MemoryLocation* addr =
-          this->_mem_factory.get_dyn_alloc(call, this->_call_context);
+      new_addr = this->_mem_factory.get_dyn_alloc(call, this->_call_context);
       if (size.is_machine_int_var()) {
         this->allocate_memory(lhs.var(),
-                              addr,
+                              new_addr,
                               Nullity::top(),
                               Lifetime::allocated(),
                               MemoryInitialValue::Uninitialized,
                               size.var());
       } else if (size.is_machine_int()) {
         this->allocate_memory(lhs.var(),
-                              addr,
+                              new_addr,
                               Nullity::top(),
                               Lifetime::allocated(),
                               MemoryInitialValue::Uninitialized,
@@ -3170,21 +3213,20 @@ private:
       } else {
         ikos_unreachable("unexpected size operand");
       }
-    }
 
-    // Copy data
-    if (call->has_result()) {
-      const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
-      ikos_assert_msg(lhs.is_pointer_var(),
-                      "left hand side is not a pointer variable");
-
-      if (ptr.is_pointer_var() &&
-          !this->_inv.normal().nullity_is_null(ptr.var())) {
+      // Copy data and memory taint to the reallocated block
+      if (ptr_definitely_non_null &&
+          (old_addrs.is_top() || !old_addrs.contains(new_addr))) {
         // This should be the size of `ptr` instead of `size`
         this->_inv.normal().mem_copy(lhs.var(), ptr.var(), size);
         // mem_copy asserts dest is non-null; restore Nullity::top() since
         // realloc may return NULL.
         this->_inv.normal().nullity_set(lhs.var(), Nullity::top());
+      }
+      if (src_must_tainted) {
+        this->_inv.normal().taint_set_memory_tainted(lhs.var());
+      } else if (src_may_tainted) {
+        this->_inv.normal().taint_set_memory_possibly_tainted(lhs.var());
       }
     }
 
@@ -3195,8 +3237,22 @@ private:
       return;
     }
 
-    // Free the pointer
-    this->exec_free(call);
+    // Update the old allocation's lifetime without forgetting its contents or
+    // taint: when realloc() returns NULL, the old block remains allocated,
+    // unmodified, and tainted. Because ValueDomain cannot relate nullity(lhs)
+    // to lifetime(addr), joining the success (Deallocated) and failure
+    // (Allocated) outcomes yields Lifetime::top() on previously allocated
+    // blocks.
+    if (ptr_maybe_non_null && !old_addrs.is_bottom() && !old_addrs.is_top()) {
+      for (MemoryLocation* addr : old_addrs) {
+        if (!isa< DynAllocMemoryLocation >(addr) || addr == new_addr) {
+          continue;
+        }
+        auto cur_lt = this->_inv.normal().lifetime_to_lifetime(addr);
+        cur_lt.join_with(Lifetime::deallocated());
+        this->_inv.normal().lifetime_set(addr, cur_lt);
+      }
+    }
   }
 
   /// \brief Execute a call to libc free, libc++ delete or delete[], etc.
