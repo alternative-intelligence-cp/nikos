@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include <boost/container/flat_map.hpp>
 #include <boost/container/flat_set.hpp>
 #include <boost/optional.hpp>
@@ -118,7 +120,7 @@ private:
   /// the mutex. For a thread creation, `start_routine` is set to the function
   /// started, if known.
   Operation classify(ar::CallBase* call,
-                     ar::Value*& mutex,
+                     std::vector< ar::Value* >& mutexes,
                      ar::Value*& guard,
                      ar::Function*& start_routine) const;
 

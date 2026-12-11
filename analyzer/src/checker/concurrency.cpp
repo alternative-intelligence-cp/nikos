@@ -68,7 +68,8 @@ ar::Function* function_of(ar::Value* value) {
 /// \brief Return true if the given mangled name is a constructor or a
 /// destructor of std::lock_guard or std::unique_lock
 bool is_guard_method(const std::string& name, bool constructor) {
-  for (const char* guard : {"_ZNSt10lock_guardI", "_ZNSt11unique_lockI"}) {
+  for (const char* guard :
+       {"_ZNSt10lock_guardI", "_ZNSt11unique_lockI", "_ZNSt11scoped_lockI"}) {
     std::string prefix = guard;
     if (name.compare(0, prefix.size(), prefix) != 0) {
       continue;
@@ -152,21 +153,21 @@ const char* ConcurrencyChecker::description() const {
 
 ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     ar::CallBase* call,
-    ar::Value*& mutex,
+    std::vector< ar::Value* >& mutexes,
     ar::Value*& guard,
     ar::Function*& start_routine) const {
-  mutex = nullptr;
+  mutexes.clear();
   guard = nullptr;
   start_routine = nullptr;
 
   if (auto intrinsic = dyn_cast< ar::IntrinsicCall >(call)) {
     switch (intrinsic->intrinsic_id()) {
       case ar::Intrinsic::LibcPthreadMutexLock: {
-        mutex = call->argument(0);
+        mutexes.push_back(call->argument(0));
         return Operation::Lock;
       }
       case ar::Intrinsic::LibcPthreadMutexUnlock: {
-        mutex = call->argument(0);
+        mutexes.push_back(call->argument(0));
         return Operation::Unlock;
       }
       case ar::Intrinsic::LibcPthreadCreate: {
@@ -192,17 +193,34 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
   const std::string& name = fun->name();
 
   if (name == "_ZNSt5mutex4lockEv") {
-    mutex = call->argument(0);
+    mutexes.push_back(call->argument(0));
     return Operation::Lock;
   } else if (name == "_ZNSt5mutex6unlockEv") {
-    mutex = call->argument(0);
+    mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
-    // Constructor of std::lock_guard or std::unique_lock:
-    // argument(0) is the guard `this`, argument(1) is the underlying mutex.
+    // Skip unique_lock move constructor (argument(1) is another unique_lock,
+    // not a mutex).
+    if (name.find("EC1EOS_") != std::string::npos ||
+        name.find("EC2EOS_") != std::string::npos) {
+      return Operation::None;
+    }
+    // Constructor of std::lock_guard, std::unique_lock, or std::scoped_lock:
+    // argument(0) is the guard `this`. Only std::scoped_lock takes multiple
+    // mutex arguments; std::lock_guard and std::unique_lock take at most one
+    // mutex at argument(1) (argument(2) may be a non-mutex pointer such as
+    // const std::chrono::duration& or time_point&).
     guard = call->argument(0);
-    if (call->num_arguments() >= 2) {
-      mutex = call->argument(1);
+    if (name.find("11scoped_lockI") != std::string::npos) {
+      for (unsigned i = 1; i < call->num_arguments(); ++i) {
+        ar::Value* arg = call->argument(i);
+        if (arg->type()->is_pointer()) {
+          mutexes.push_back(arg);
+        }
+      }
+    } else if (call->num_arguments() >= 2 &&
+               call->argument(1)->type()->is_pointer()) {
+      mutexes.push_back(call->argument(1));
     }
     if (name.find("12adopt_lock_t") != std::string::npos) {
       return Operation::GuardAdopt;
@@ -290,10 +308,10 @@ void ConcurrencyChecker::collect_functions() {
           continue;
         }
 
-        ar::Value* mutex = nullptr;
+        std::vector< ar::Value* > mutexes;
         ar::Value* guard = nullptr;
         ar::Function* start_routine = nullptr;
-        Operation op = this->classify(call, mutex, guard, start_routine);
+        Operation op = this->classify(call, mutexes, guard, start_routine);
 
         if (op == Operation::Lock || op == Operation::Unlock ||
             op == Operation::GuardLock || op == Operation::GuardAdopt ||
@@ -352,30 +370,34 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         continue;
       }
 
-      ar::Value* mutex = nullptr;
+      std::vector< ar::Value* > mutexes;
       ar::Value* guard = nullptr;
       ar::Function* start_routine = nullptr;
-      Operation op = this->classify(call, mutex, guard, start_routine);
+      Operation op = this->classify(call, mutexes, guard, start_routine);
       switch (op) {
         case Operation::Lock: {
           // Only a mutex known precisely is definitely held
-          auto pts = this->points_to(mutex);
-          if (pts && pts->size() == 1) {
-            current.locks.add(*pts->begin());
+          for (ar::Value* mutex : mutexes) {
+            auto pts = this->points_to(mutex);
+            if (pts && pts->size() == 1) {
+              current.locks.add(*pts->begin());
+            }
           }
         } break;
         case Operation::Unlock: {
           // Release every possible mutex
-          if (auto pts = this->points_to(mutex)) {
-            for (MemoryLocation* mem : *pts) {
-              current.locks.remove(mem);
+          for (ar::Value* mutex : mutexes) {
+            if (auto pts = this->points_to(mutex)) {
+              for (MemoryLocation* mem : *pts) {
+                current.locks.remove(mem);
+              }
             }
           }
         } break;
         case Operation::GuardLock:
         case Operation::GuardAdopt:
         case Operation::GuardBind: {
-          if (mutex != nullptr) {
+          for (ar::Value* mutex : mutexes) {
             auto mpts = this->points_to(mutex);
             if (mpts) {
               if (auto gpts = this->points_to(guard)) {
@@ -459,13 +481,14 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
   } else if (auto store = dyn_cast< ar::Store >(stmt)) {
     this->check_memory_access(stmt, store->pointer(), true, call_context);
   } else if (auto call = dyn_cast< ar::CallBase >(stmt)) {
-    ar::Value* mutex = nullptr;
+    std::vector< ar::Value* > mutexes;
     ar::Value* guard = nullptr;
     ar::Function* start_routine = nullptr;
-    Operation op = this->classify(call, mutex, guard, start_routine);
-    if ((op == Operation::Lock || op == Operation::GuardLock) &&
-        mutex != nullptr) {
-      this->check_lock(call, mutex, this->points_to(mutex), call_context);
+    Operation op = this->classify(call, mutexes, guard, start_routine);
+    if (op == Operation::Lock || op == Operation::GuardLock) {
+      for (ar::Value* mutex : mutexes) {
+        this->check_lock(call, mutex, this->points_to(mutex), call_context);
+      }
     } else if (op == Operation::GuardRelock && guard != nullptr) {
       this->check_lock(call, guard, this->guard_mutexes(guard), call_context);
     }

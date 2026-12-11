@@ -115,4 +115,18 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                line_checks=[(7, 'warning'), (13, 'warning')]))
 
+    # test-15: global protected by std::scoped_lock
+    t.add(Test('test-15-scoped-lock.cpp', 'test-15-scoped-lock.cpp',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv']))
+
+    # test-16: multi-mutex std::scoped_lock with std::adopt_lock (safe, no deadlock)
+    t.add(Test('test-16-scoped-lock-adopt.cpp', 'test-16-scoped-lock-adopt.cpp',
+               'concurrency', 'safe'))
+    t.add(Test('test-16-scoped-lock-adopt.cpp', 'test-16-scoped-lock-adopt.cpp (opt=none)',
+               'concurrency', 'safe', opt_level='none'))
+
+    # test-17: multi-mutex std::scoped_lock deadlock on second mutex
+    t.add(Test('test-17-scoped-lock-deadlock.cpp', 'test-17-scoped-lock-deadlock.cpp',
+               'concurrency', 'error', line_checks=[(6, 'error')]))
+
     t.run()
