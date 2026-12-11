@@ -70,7 +70,16 @@ private:
   };
 
   /// \brief Operation performed by a call statement
-  enum class Operation { None, Lock, Unlock, Create, Join };
+  enum class Operation {
+    None,
+    Lock,
+    Unlock,
+    GuardLock,
+    GuardAdopt,
+    GuardUnlock,
+    Create,
+    Join,
+  };
 
 private:
   /// \brief State before each statement
@@ -81,6 +90,9 @@ private:
 
   /// \brief Functions using mutexes
   boost::container::flat_set< ar::Function* > _uses_mutexes;
+
+  /// \brief Mapping from a lock guard object to its underlying mutexes
+  boost::container::flat_map< MemoryLocation*, PointsToSet > _guard_mutexes;
 
 public:
   /// \brief Constructor
@@ -105,7 +117,11 @@ private:
   /// started, if known.
   Operation classify(ar::CallBase* call,
                      ar::Value*& mutex,
+                     ar::Value*& guard,
                      ar::Function*& start_routine) const;
+
+  /// \brief Resolve the mutexes associated with a guard object
+  boost::optional< PointsToSet > guard_mutexes(ar::Value* guard) const;
 
   /// \brief Return the memory locations pointed by the given value, or none
   /// if they are unknown

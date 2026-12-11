@@ -85,4 +85,24 @@ if __name__ == '__main__':
     t.add(Test('test-8-heap-race.c', 'test-8-heap-race.c', 'concurrency',
                'unsafe', line_checks=[(17, 'warning')]))
 
+    # test-9: two lock_guards on the same mutex (self-deadlock)
+    t.add(Test('test-9-lockguard-deadlock.cpp', 'test-9-lockguard-deadlock.cpp',
+               'concurrency', 'error', line_checks=[(6, 'error')]))
+
+    # test-10: mutex.lock() followed by lock_guard on the same mutex (self-deadlock)
+    t.add(Test('test-10-mixed-lock-deadlock.cpp', 'test-10-mixed-lock-deadlock.cpp',
+               'concurrency', 'error', line_checks=[(6, 'error')]))
+
+    # test-11: lock_guard with std::adopt_lock (safe, no deadlock)
+    t.add(Test('test-11-adopt-lock-guard.cpp', 'test-11-adopt-lock-guard.cpp',
+               'concurrency', 'safe'))
+    t.add(Test('test-11-adopt-lock-guard.cpp', 'test-11-adopt-lock-guard.cpp (opt=none)',
+               'concurrency', 'safe', opt_level='none'))
+
+    # test-12: unique_lock with std::adopt_lock (safe, no deadlock)
+    t.add(Test('test-12-adopt-unique-lock.cpp', 'test-12-adopt-unique-lock.cpp',
+               'concurrency', 'safe'))
+    t.add(Test('test-12-adopt-unique-lock.cpp', 'test-12-adopt-unique-lock.cpp (opt=none)',
+               'concurrency', 'safe', opt_level='none'))
+
     t.run()
