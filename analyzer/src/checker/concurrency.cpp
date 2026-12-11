@@ -68,8 +68,12 @@ ar::Function* function_of(ar::Value* value) {
 /// \brief Return true if the given mangled name is a constructor or a
 /// destructor of std::lock_guard or std::unique_lock
 bool is_guard_method(const std::string& name, bool constructor) {
-  for (const char* guard :
-       {"_ZNSt10lock_guardI", "_ZNSt11unique_lockI", "_ZNSt11scoped_lockI"}) {
+  for (const char* guard : {"_ZNSt10lock_guardI",
+                            "_ZNSt11unique_lockI",
+                            "_ZNSt11scoped_lockI",
+                            "_ZNSt3__110lock_guardI",
+                            "_ZNSt3__111unique_lockI",
+                            "_ZNSt3__111scoped_lockI"}) {
     std::string prefix = guard;
     if (name.compare(0, prefix.size(), prefix) != 0) {
       continue;
@@ -105,13 +109,16 @@ bool is_non_locking_guard_tag(const std::string& name) {
 /// \brief Return true if the given mangled name is std::unique_lock<...>::lock()
 /// or unlock()
 bool is_unique_lock_method(const std::string& name, bool lock) {
-  static const std::string prefix = "_ZNSt11unique_lockI";
-  if (name.compare(0, prefix.size(), prefix) != 0) {
-    return false;
-  }
   const std::string suffix = lock ? "E4lockEv" : "E6unlockEv";
-  return name.size() >= prefix.size() + suffix.size() &&
-         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+  for (const char* p : {"_ZNSt11unique_lockI", "_ZNSt3__111unique_lockI"}) {
+    std::string prefix = p;
+    if (name.compare(0, prefix.size(), prefix) == 0 &&
+        name.size() >= prefix.size() + suffix.size() &&
+        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // end anonymous namespace
@@ -192,10 +199,11 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
   }
   const std::string& name = fun->name();
 
-  if (name == "_ZNSt5mutex4lockEv") {
+  if (name == "_ZNSt5mutex4lockEv" || name == "_ZNSt3__15mutex4lockEv") {
     mutexes.push_back(call->argument(0));
     return Operation::Lock;
-  } else if (name == "_ZNSt5mutex6unlockEv") {
+  } else if (name == "_ZNSt5mutex6unlockEv" ||
+             name == "_ZNSt3__15mutex6unlockEv") {
     mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
@@ -243,7 +251,8 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     // Inserted by ikos-pp for std::thread, see ModelStdThreadPass
     start_routine = function_of(call->argument(0));
     return Operation::Create;
-  } else if (name == "_ZNSt6thread4joinEv") {
+  } else if (name == "_ZNSt6thread4joinEv" ||
+             name == "_ZNSt3__16thread4joinEv") {
     return Operation::Join;
   }
 

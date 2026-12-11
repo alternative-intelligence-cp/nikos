@@ -103,6 +103,26 @@ struct ModelStdThreadPass final : public ModulePass {
                   changed = true;
                 }
               }
+            } else if ((name.starts_with("_ZNSt3__16threadC1") ||
+                        name.starts_with("_ZNSt3__16threadC2")) &&
+                       call->arg_size() >= 2) {
+              // libc++ std::__1::thread::thread(F&& f, Args&&... args)
+              Value* state_ptr = call->getArgOperand(0);
+              Value* start_fn = call->getArgOperand(1);
+
+              IRBuilder<> builder(M.getContext());
+              if (auto* invoke = dyn_cast< InvokeInst >(call)) {
+                builder.SetInsertPoint(invoke->getNormalDest(),
+                                       invoke->getNormalDest()
+                                           ->getFirstInsertionPt());
+              } else {
+                builder.SetInsertPoint(call->getNextNode());
+              }
+              Value* casted_fn = builder.CreateBitCast(start_fn, void_ptr_ty);
+              Value* casted_state =
+                  builder.CreateBitCast(state_ptr, void_ptr_ty);
+              builder.CreateCall(wrapper_callee, {casted_fn, casted_state});
+              changed = true;
             } else if (name == "pthread_once" || name == "__gthread_once") {
               // pthread_once(pthread_once_t *once_control, void
               // (*init_routine)(void)) We will replace the call to pthread_once

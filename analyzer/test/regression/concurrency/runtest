@@ -129,4 +129,12 @@ if __name__ == '__main__':
     t.add(Test('test-17-scoped-lock-deadlock.cpp', 'test-17-scoped-lock-deadlock.cpp',
                'concurrency', 'error', line_checks=[(6, 'error')]))
 
+    # test-18: libc++ std::__1::mutex + lock_guard self-deadlock
+    t.add(Test('test-18-libcpp-mutex.ll', 'test-18-libcpp-mutex.ll',
+               'concurrency', 'error'))
+
+    # test-19: libc++ std::__1::thread spawn + race in main before join
+    t.add(Test('test-19-libcpp-thread.ll', 'test-19-libcpp-thread.ll',
+               'concurrency', 'unsafe'))
+
     t.run()
