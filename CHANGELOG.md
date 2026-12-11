@@ -70,6 +70,9 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   other points-to targets (globals, stack variables, `inttoptr` addresses)
   the per-location invalid-free diagnosis stands instead of a misleading
   non-zero-offset report. New test: `dfa/test-7-free-inttoptr.c`.
+- LLVM frontend (review fix): the `std::thread` modeling pass no longer
+  treats the libc++ `std::__1::thread` move constructor as a thread
+  creation (it starts no new thread).
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

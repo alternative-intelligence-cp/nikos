@@ -105,8 +105,12 @@ struct ModelStdThreadPass final : public ModulePass {
               }
             } else if ((name.starts_with("_ZNSt3__16threadC1") ||
                         name.starts_with("_ZNSt3__16threadC2")) &&
+                       !name.starts_with("_ZNSt3__16threadC1EOS") &&
+                       !name.starts_with("_ZNSt3__16threadC2EOS") &&
                        call->arg_size() >= 2) {
-              // libc++ std::__1::thread::thread(F&& f, Args&&... args)
+              // libc++ std::__1::thread::thread(F&& f, Args&&... args).
+              // The move constructor (second argument is a thread&&, not a
+              // callable) is excluded above: it starts no new thread.
               Value* state_ptr = call->getArgOperand(0);
               Value* start_fn = call->getArgOperand(1);
 
