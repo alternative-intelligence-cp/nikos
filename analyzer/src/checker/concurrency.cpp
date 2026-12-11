@@ -516,6 +516,8 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
     in_worklist.erase(bb);
 
     State current = bb_in.at(bb);
+    ar::Invoke* end_invoke = nullptr;
+    State invoke_exc_state;
 
     for (ar::Statement* stmt : *bb) {
       this->_states[stmt] = current;
@@ -531,6 +533,19 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
       ar::Function* start_routine = nullptr;
       Operation op =
           this->classify(call, mutexes, guard, src_guard, start_routine);
+      if (auto invoke = dyn_cast< ar::Invoke >(call)) {
+        if (op == Operation::Lock || op == Operation::GuardLock ||
+            op == Operation::GuardAdopt || op == Operation::GuardBind ||
+            op == Operation::GuardRelock || op == Operation::Join) {
+          // On the exception edge of an invoke, a lock acquisition or guard
+          // constructor threw before owning the mutex (and the guard's
+          // destructor will not run on unwind), and a throwing thread::join()
+          // did not join the thread: keep the pre-invoke state for
+          // exception_dest().
+          end_invoke = invoke;
+          invoke_exc_state = current;
+        }
+      }
       switch (op) {
         case Operation::Lock: {
           // Only a mutex known precisely is definitely held
@@ -653,21 +668,29 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
       }
     }
 
-    // Propagate to the successors
-    for (auto it = bb->successor_begin(), et = bb->successor_end(); it != et;
-         ++it) {
-      ar::BasicBlock* succ = *it;
+    auto propagate = [&](ar::BasicBlock* succ, const State& state) {
       auto in_it = bb_in.find(succ);
       if (in_it == bb_in.end()) {
-        bb_in.emplace(succ, current);
+        bb_in.emplace(succ, state);
         push(succ);
       } else {
         State joined = in_it->second;
-        joined.join_with(current);
+        joined.join_with(state);
         if (!joined.equals(in_it->second)) {
           in_it->second = joined;
           push(succ);
         }
+      }
+    };
+
+    // Propagate to the successors
+    if (end_invoke != nullptr) {
+      propagate(end_invoke->normal_dest(), current);
+      propagate(end_invoke->exception_dest(), invoke_exc_state);
+    } else {
+      for (auto it = bb->successor_begin(), et = bb->successor_end(); it != et;
+           ++it) {
+        propagate(*it, current);
       }
     }
   }

@@ -122,6 +122,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   that `v2.4.1` caught and introducing false-positive pointer warnings in user
   code. New tests: `taint/std_thread_functor.cpp`,
   `dbz/test-5-std-thread-functor.cpp`.
+- Concurrency checker (review fix): do not propagate lock acquisitions, guard
+  constructions, or `std::thread::join()` decrements onto the exception edge of
+  an `ar::Invoke` instruction. When a lock or guard constructor throws
+  `std::system_error`, no mutex is acquired and the guard destructor never runs
+  on unwind; previously the mutex remained in the lockset across `catch` and
+  suppressed data-race warnings. New tests:
+  `concurrency/test-38-invoke-lock-catch-race.cpp`,
+  `concurrency/test-39-libcpp-tagged-invoke-lock-catch-race.ll`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

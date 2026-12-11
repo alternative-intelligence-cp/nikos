@@ -275,4 +275,20 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', 'worker'],
                line_checks=[(29, 'warning')]))
 
+    # test-38: a throwing lock_guard constructor on an invoke does not acquire
+    # the mutex along the exception edge, so a write after catch is unprotected
+    t.add(Test('test-38-invoke-lock-catch-race.cpp',
+               'test-38-invoke-lock-catch-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(10, 'ok'), (14, 'warning')]))
+    t.add(Test('test-38-invoke-lock-catch-race.cpp',
+               'test-38-invoke-lock-catch-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(10, 'ok'), (14, 'warning')]))
+
+    # test-39: libc++ ABI-tagged lock_guard invoke exception edge race
+    t.add(Test('test-39-libcpp-tagged-invoke-lock-catch-race.ll',
+               'test-39-libcpp-tagged-invoke-lock-catch-race.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
+
     t.run()
