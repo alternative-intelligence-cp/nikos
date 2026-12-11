@@ -328,4 +328,35 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                opt_level='none', line_checks=[(14, 'warning')]))
 
+    # test-44: unique_lock::release() disassociates the guard so its destructor
+    # does not unlock the mutex early, and timed_mutex::lock/unlock update the
+    # lockset
+    t.add(Test('test-44-timed-mutex-release-scoped.cpp',
+               'test-44-timed-mutex-release-scoped.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               line_checks=[(12, 'ok'), (14, 'warning'), (22, 'ok')]))
+    t.add(Test('test-44-timed-mutex-release-scoped.cpp',
+               'test-44-timed-mutex-release-scoped.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               line_checks=[(12, 'ok'), (14, 'warning'), (22, 'ok')]))
+
+    # test-45: releasing an in-scope unique_lock<timed_mutex> and unlocking the
+    # timed_mutex directly must release the lockset entry and report the race
+    t.add(Test('test-45-timed-mutex-release-unlock-race.cpp',
+               'test-45-timed-mutex-release-unlock-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(11, 'warning'), (20, 'ok')]))
+    t.add(Test('test-45-timed-mutex-release-unlock-race.cpp',
+               'test-45-timed-mutex-release-unlock-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(11, 'warning'), (20, 'ok')]))
+
+    # test-46: libc++ ABI-tagged unique_lock::release() + shared_mutex::unlock(),
+    # and recursive_mutex re-locking without false self-deadlock error
+    t.add(Test('test-46-libcpp-tagged-release-shared-recursive.ll',
+               'test-46-libcpp-tagged-release-shared-recursive.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
+
     t.run()

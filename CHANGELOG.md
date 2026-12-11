@@ -141,6 +141,16 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `concurrency/test-41-unique-lock-std-swap-race.cpp`,
   `concurrency/test-42-libcpp-tagged-unique-lock-swap-race.ll`,
   `concurrency/test-43-unknown-guard-race.cpp`.
+- Concurrency checker (review fix): recognise `std::unique_lock::release()` (for
+  `libstdc++` and `libc++`, with and without ABI tags) to disassociate the guard
+  without unlocking its mutex, recognise exclusive `lock()`/`unlock()` on
+  `std::timed_mutex`, `std::shared_mutex`, and `std::shared_timed_mutex`
+  (leaving shared reader locks unmodelled so write races are not suppressed),
+  and model `std::recursive_mutex`/`std::recursive_timed_mutex` `lock()` (without
+  false self-deadlock reports) and `unlock()`. New tests:
+  `concurrency/test-44-timed-mutex-release-scoped.cpp`,
+  `concurrency/test-45-timed-mutex-release-unlock-race.cpp`,
+  `concurrency/test-46-libcpp-tagged-release-shared-recursive.ll`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

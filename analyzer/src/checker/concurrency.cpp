@@ -282,6 +282,68 @@ bool is_unique_lock_swap(const std::string& name) {
   return false;
 }
 
+/// \brief Return true if `s` equals `head`, optional ABI tags, and `tail`
+bool matches_tagged_exact(const std::string& s,
+                          const char* head,
+                          const char* tail) {
+  const std::size_t head_len = std::strlen(head);
+  const std::size_t tail_len = std::strlen(tail);
+  if (s.compare(0, head_len, head) != 0) {
+    return false;
+  }
+  std::size_t p = skip_abi_tags(s, head_len);
+  return p + tail_len == s.size() && s.compare(p, tail_len, tail) == 0;
+}
+
+/// \brief Return true if `name` is exclusive `lock()` (`lock == true`) or
+/// `unlock()` (`lock == false`) on a standard C++ mutex class (`std::mutex`,
+/// `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex`,
+/// `std::recursive_mutex`, or `std::recursive_timed_mutex`), setting
+/// `is_recursive` when the mutex type permits recursive locking
+bool is_std_mutex_lock_or_unlock(const std::string& name,
+                                 bool lock,
+                                 bool& is_recursive) {
+  struct MutexClass {
+    const char* prefix;
+    bool recursive;
+  };
+  const char* method = lock ? "4lock" : "6unlock";
+  for (const MutexClass& cls :
+       {MutexClass{"_ZNSt5mutex", false},
+        MutexClass{"_ZNSt3__15mutex", false},
+        MutexClass{"_ZNSt11timed_mutex", false},
+        MutexClass{"_ZNSt3__111timed_mutex", false},
+        MutexClass{"_ZNSt12shared_mutex", false},
+        MutexClass{"_ZNSt3__112shared_mutex", false},
+        MutexClass{"_ZNSt18shared_timed_mutex", false},
+        MutexClass{"_ZNSt3__118shared_timed_mutex", false},
+        MutexClass{"_ZNSt15recursive_mutex", true},
+        MutexClass{"_ZNSt3__115recursive_mutex", true},
+        MutexClass{"_ZNSt21recursive_timed_mutex", true},
+        MutexClass{"_ZNSt3__121recursive_timed_mutex", true}}) {
+    const std::size_t plen = std::strlen(cls.prefix);
+    if (name.compare(0, plen, cls.prefix) == 0 &&
+        matches_tagged_exact(name.substr(plen), method, "Ev")) {
+      is_recursive = cls.recursive;
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \brief Return true if the given mangled name is
+/// std::unique_lock<...>::release(), with or without ABI tags
+bool is_unique_lock_release(const std::string& name) {
+  for (const char* p : {"_ZNSt11unique_lockI", "_ZNSt3__111unique_lockI"}) {
+    std::string prefix = p;
+    if (name.compare(0, prefix.size(), prefix) == 0 &&
+        ends_with_tagged(name.substr(prefix.size()), "E7release", "Ev")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // end anonymous namespace
 
 void ConcurrencyChecker::State::join_with(const State& other) {
@@ -383,11 +445,11 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
   }
   const std::string& name = fun->name();
 
-  if (name == "_ZNSt5mutex4lockEv" || name == "_ZNSt3__15mutex4lockEv") {
+  bool is_recursive = false;
+  if (is_std_mutex_lock_or_unlock(name, true, is_recursive)) {
     mutexes.push_back(call->argument(0));
-    return Operation::Lock;
-  } else if (name == "_ZNSt5mutex6unlockEv" ||
-             name == "_ZNSt3__15mutex6unlockEv") {
+    return is_recursive ? Operation::RecursiveLock : Operation::Lock;
+  } else if (is_std_mutex_lock_or_unlock(name, false, is_recursive)) {
     mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
@@ -441,6 +503,10 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     // std::unique_lock::lock(): argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardRelock;
+  } else if (is_unique_lock_release(name)) {
+    // std::unique_lock::release(): disassociate the guard without unlocking.
+    guard = call->argument(0);
+    return Operation::GuardRelease;
   } else if (is_unique_lock_move(name, true)) {
     // std::unique_lock::operator=(unique_lock&&): transfer ownership from
     // argument(1) to argument(0).
@@ -534,10 +600,11 @@ void ConcurrencyChecker::collect_functions() {
         Operation op =
             this->classify(call, mutexes, guard, src_guard, start_routine);
 
-        if (op == Operation::Lock || op == Operation::Unlock ||
-            op == Operation::GuardLock || op == Operation::GuardAdopt ||
-            op == Operation::GuardBind || op == Operation::GuardRelock ||
-            op == Operation::GuardUnlock || op == Operation::GuardMove ||
+        if (op == Operation::Lock || op == Operation::RecursiveLock ||
+            op == Operation::Unlock || op == Operation::GuardLock ||
+            op == Operation::GuardAdopt || op == Operation::GuardBind ||
+            op == Operation::GuardRelock || op == Operation::GuardUnlock ||
+            op == Operation::GuardRelease || op == Operation::GuardMove ||
             op == Operation::GuardMoveAssign || op == Operation::GuardSwap) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
@@ -601,9 +668,10 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
       Operation op =
           this->classify(call, mutexes, guard, src_guard, start_routine);
       if (auto invoke = dyn_cast< ar::Invoke >(call)) {
-        if (op == Operation::Lock || op == Operation::GuardLock ||
-            op == Operation::GuardAdopt || op == Operation::GuardBind ||
-            op == Operation::GuardRelock || op == Operation::Join) {
+        if (op == Operation::Lock || op == Operation::RecursiveLock ||
+            op == Operation::GuardLock || op == Operation::GuardAdopt ||
+            op == Operation::GuardBind || op == Operation::GuardRelock ||
+            op == Operation::Join) {
           // On the exception edge of an invoke, a lock acquisition or guard
           // constructor threw before owning the mutex (and the guard's
           // destructor will not run on unwind), and a throwing thread::join()
@@ -621,7 +689,8 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         }
       };
       switch (op) {
-        case Operation::Lock: {
+        case Operation::Lock:
+        case Operation::RecursiveLock: {
           // Only a mutex known precisely is definitely held
           for (ar::Value* mutex : mutexes) {
             auto pts = this->points_to(mutex);
@@ -803,6 +872,12 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
             }
           } else {
             release_all_guard_mutexes();
+          }
+        } break;
+        case Operation::GuardRelease: {
+          auto gpts = this->points_to(guard);
+          if (gpts && gpts->size() == 1) {
+            current.guard_mutexes.erase(*gpts->begin());
           }
         } break;
         case Operation::Create: {
