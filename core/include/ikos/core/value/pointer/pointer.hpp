@@ -291,6 +291,7 @@ public:
   /// \brief Add an offset to the pointer
   void add_offset(const MachineIntInterval& offset) {
     this->_offset = add(this->_offset, offset);
+    this->reduce();
   }
 
   void dump(std::ostream& o) const override {

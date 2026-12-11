@@ -352,3 +352,32 @@ BOOST_AUTO_TEST_CASE(test_4) {
                                                      zero));
   BOOST_CHECK(s.get_memory(nrows) == PointerAbsValue::bottom(64, Unsigned));
 }
+
+BOOST_AUTO_TEST_CASE(test_add_offset_bottom) {
+  VariableFactory vfac;
+  MemoryFactory memfac;
+
+  Variable p(vfac.get("p"));
+  Variable q(vfac.get("q"));
+  MemLocation x(memfac.get("x"));
+
+  Interval zero(Int(0, 64, Unsigned));
+  Interval bot = Interval::bottom(64, Unsigned);
+
+  // Adding a bottom offset must reduce the pointer abstract value to bottom.
+  PointerAbsValue ptr(Uninitialized::top(), Nullity::top(), PointsToSet{x},
+                      zero);
+  ptr.add_offset(bot);
+  BOOST_CHECK(ptr.is_bottom());
+
+  // Solving a constraint with a bottom offset must terminate cleanly.
+  ConstraintSystem s(64, Unsigned);
+  s.add(Assign::create(p, AddrOperand::create(x, zero)));
+  s.add(Assign::create(q, VarOperand::create(p, bot)));
+  s.solve();
+
+  BOOST_CHECK(s.get_pointer(p) ==
+              PointerAbsValue(Uninitialized::top(), Nullity::top(),
+                              PointsToSet{x}, zero));
+  BOOST_CHECK(s.get_pointer(q).is_bottom());
+}
