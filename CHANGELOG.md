@@ -6,6 +6,61 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
+## [Unreleased]
+
+### Fixed
+
+- Build: add missing `#include <atomic>` in `progress.hpp` so the analyzer
+  builds cleanly with GCC 12.
+- Pointer pre-analysis and numerical engine: `inttoptr` and `PointerShift` on
+  an `undef` operand now map to an unknown address (`absolute_zero + top`) and
+  assign an undefined pointer instead of crashing (`SIGSEGV`) or killing normal
+  flow to bottom (`SAFE` with 0 checks). New tests:
+  `boa/test-inttoptr-undef.ll`, `boa/test-ptrshift-undef.ll`.
+- LLVM preprocessor: `--opt=aggressive` no longer strips `printf` calls
+  (`-remove-printf-calls` remains available under `--opt=custom`), preserving
+  taint and nullity/BOA checks on `printf` arguments. New tests:
+  `taint/printf_aggressive.c`, `null/test-11-printf-aggressive.c`.
+- LLVM frontend: `DataLayout` now samples every integer width specified in the
+  LLVM data layout (including `i256` and wider) instead of a fixed table,
+  preserving `i128` behaviour. New test: `import/i256-overflow.ll`.
+- Analysis engine: `realloc` now preserves `Nullity::top()` after `mem_copy`,
+  modeling that `realloc` may return `NULL` (upstream
+  [NASA-SW-VnV/ikos#343](https://github.com/NASA-SW-VnV/ikos/issues/343)).
+  New test: `prover/test-30-realloc-null.c`.
+- Double-free checker: report invalid `free` calls on pointers at a non-zero
+  offset from the base allocation (upstream
+  [NASA-SW-VnV/ikos#344](https://github.com/NASA-SW-VnV/ikos/issues/344)).
+  New test: `dfa/test-6-offset-error.c`.
+- Concurrency checker: map `std::lock_guard`, `std::unique_lock`, and
+  `std::scoped_lock` guard objects to their underlying mutex(es); handle
+  `std::adopt_lock`, `std::defer_lock`, `std::try_to_lock`,
+  `std::unique_lock::lock()`/`unlock()`, multi-mutex `std::scoped_lock`,
+  `std::unique_lock` move construction and move assignment (transferring mutex
+  ownership from the source guard and clearing the moved-from guard), and
+  `libc++` (`std::__1`) manglings; avoid adding non-mutex pointer arguments
+  (such as `chrono::duration`/`time_point`) to the lockset. New tests:
+  `concurrency/test-9` through `concurrency/test-19` and `concurrency/test-22`
+  through `concurrency/test-30`.
+- Numerical execution engine: treat `PointerAbsValue::bottom()` from the
+  flow-insensitive pointer pre-analysis as `PointsToSet::empty()` rather than
+  killing the value-analysis state to bottom in `refine_addresses()` and
+  `refine_addresses_offset()`. Because the pointer pre-analysis ignores `null`
+  and `undef` stores, loading a null-only pointer field (such as a
+  default-constructed `std::unique_lock`'s `_M_device` during move assignment)
+  previously made all subsequent statements unreachable.
+- Pointer domain and constraint solver: call `this->reduce()` at the end of
+  `PointerAbsValue::add_offset()` and widen bottom `PointerShift` offset
+  intervals to `top` in `PointerConstraintsGenerator`, fixing the `--opt=none`
+  pointer-analysis non-termination hang while preserving pointer soundness.
+  New tests: `core-domain-pointer-solver` (`test_add_offset_bottom`),
+  `boa/test-ptr-arith-opt-none.c`, `boa/test-ptr-arith-oob-opt-none.c`,
+  `concurrency/test-20-std-thread-opt-none.cpp`,
+  `concurrency/test-21-std-thread-race-opt-none.cpp`.
+- Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
+  UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
+  upstream #340/#342.
+
 ## [2.4.1] — 2026-11-27
 
 ### Fixed
