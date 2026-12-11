@@ -64,6 +64,9 @@ private:
     /// \brief Number of threads that may be running
     ThreadCount threads;
 
+    /// \brief Mapping from a lock guard object to its underlying mutexes
+    boost::container::flat_map< MemoryLocation*, PointsToSet > guard_mutexes;
+
     /// \brief Create the initial state: no lock held, unknown threads
     State() : locks(Lockset::top()), threads(boost::none) {}
 
@@ -81,6 +84,8 @@ private:
     GuardBind,
     GuardRelock,
     GuardUnlock,
+    GuardMove,
+    GuardMoveAssign,
     Create,
     Join,
   };
@@ -94,9 +99,6 @@ private:
 
   /// \brief Functions using mutexes
   boost::container::flat_set< ar::Function* > _uses_mutexes;
-
-  /// \brief Mapping from a lock guard object to its underlying mutexes
-  boost::container::flat_map< MemoryLocation*, PointsToSet > _guard_mutexes;
 
 public:
   /// \brief Constructor
@@ -122,10 +124,12 @@ private:
   Operation classify(ar::CallBase* call,
                      std::vector< ar::Value* >& mutexes,
                      ar::Value*& guard,
+                     ar::Value*& src_guard,
                      ar::Function*& start_routine) const;
 
   /// \brief Resolve the mutexes associated with a guard object
-  boost::optional< PointsToSet > guard_mutexes(ar::Value* guard) const;
+  boost::optional< PointsToSet > guard_mutexes(const State& state,
+                                               ar::Value* guard) const;
 
   /// \brief Return the memory locations pointed by the given value, or none
   /// if they are unknown

@@ -150,4 +150,32 @@ if __name__ == '__main__':
     t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=none)',
                'concurrency', 'unsafe', opt_level='none'))
 
+    # test-22: write after unlocking a move-constructed unique_lock is a race
+    t.add(Test('test-22-unique-lock-move-race.cpp', 'test-22-unique-lock-move-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(12, 'warning')]))
+    t.add(Test('test-22-unique-lock-move-race.cpp', 'test-22-unique-lock-move-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(12, 'warning')]))
+
+    # test-23: relocking a move-constructed unique_lock protects the write
+    t.add(Test('test-23-unique-lock-move-safe.cpp', 'test-23-unique-lock-move-safe.cpp (opt=basic)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic'))
+    t.add(Test('test-23-unique-lock-move-safe.cpp', 'test-23-unique-lock-move-safe.cpp (opt=none)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none'))
+
+    # test-24: destroying a moved-from unique_lock does not release the mutex
+    t.add(Test('test-24-unique-lock-move-dtor.cpp', 'test-24-unique-lock-move-dtor.cpp (opt=basic)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic'))
+    t.add(Test('test-24-unique-lock-move-dtor.cpp', 'test-24-unique-lock-move-dtor.cpp (opt=none)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none'))
+
+    # test-25: libc++ std::__1::unique_lock move constructor + unlock race
+    t.add(Test('test-25-libcpp-unique-lock-move.ll', 'test-25-libcpp-unique-lock-move.ll',
+               'concurrency', 'unsafe'))
+
     t.run()

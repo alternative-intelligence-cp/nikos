@@ -10,6 +10,7 @@
  ******************************************************************************/
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include <ikos/analyzer/analysis/pointer/pointer.hpp>
@@ -121,6 +122,43 @@ bool is_unique_lock_method(const std::string& name, bool lock) {
   return false;
 }
 
+/// \brief Return true if the given mangled name is std::unique_lock<...>'s
+/// move constructor (is_assign == false) or move assignment operator
+/// (is_assign == true), covering both libstdc++ and libc++ (std::__1)
+/// regardless of the Itanium ABI substitution index.
+bool is_unique_lock_move(const std::string& name, bool is_assign) {
+  for (const char* p : {"_ZNSt11unique_lockI", "_ZNSt3__111unique_lockI"}) {
+    std::string prefix = p;
+    if (name.compare(0, prefix.size(), prefix) != 0) {
+      continue;
+    }
+    std::string suffix = name.substr(prefix.size());
+    const char* markers[2] = {is_assign ? "EaSEOS" : "EC1EOS",
+                              is_assign ? "EaSEOS" : "EC2EOS"};
+    for (const char* marker : markers) {
+      std::size_t pos = suffix.rfind(marker);
+      if (pos == std::string::npos) {
+        continue;
+      }
+      std::size_t idx = pos + std::strlen(marker);
+      if (idx < suffix.size() && suffix.back() == '_') {
+        bool valid_sub = true;
+        for (std::size_t i = idx; i + 1 < suffix.size(); ++i) {
+          char c = suffix[i];
+          if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) {
+            valid_sub = false;
+            break;
+          }
+        }
+        if (valid_sub) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 } // end anonymous namespace
 
 void ConcurrencyChecker::State::join_with(const State& other) {
@@ -130,10 +168,31 @@ void ConcurrencyChecker::State::join_with(const State& other) {
   } else {
     this->threads = std::max(*this->threads, *other.threads);
   }
+  for (const auto& entry : other.guard_mutexes) {
+    auto it = this->guard_mutexes.find(entry.first);
+    if (it == this->guard_mutexes.end()) {
+      this->guard_mutexes.emplace(entry.first, entry.second);
+    } else {
+      it->second.join_with(entry.second);
+    }
+  }
 }
 
 bool ConcurrencyChecker::State::equals(const State& other) const {
-  return this->locks.equals(other.locks) && this->threads == other.threads;
+  if (!this->locks.equals(other.locks) || this->threads != other.threads ||
+      this->guard_mutexes.size() != other.guard_mutexes.size()) {
+    return false;
+  }
+  for (auto it1 = this->guard_mutexes.begin(),
+            it2 = other.guard_mutexes.begin(),
+            et = this->guard_mutexes.end();
+       it1 != et;
+       ++it1, ++it2) {
+    if (it1->first != it2->first || !it1->second.equals(it2->second)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 ConcurrencyChecker::ConcurrencyChecker(Context& ctx) : Checker(ctx) {
@@ -162,9 +221,11 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     ar::CallBase* call,
     std::vector< ar::Value* >& mutexes,
     ar::Value*& guard,
+    ar::Value*& src_guard,
     ar::Function*& start_routine) const {
   mutexes.clear();
   guard = nullptr;
+  src_guard = nullptr;
   start_routine = nullptr;
 
   if (auto intrinsic = dyn_cast< ar::IntrinsicCall >(call)) {
@@ -207,11 +268,14 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
-    // Skip unique_lock move constructor (argument(1) is another unique_lock,
-    // not a mutex).
-    if (name.find("EC1EOS_") != std::string::npos ||
-        name.find("EC2EOS_") != std::string::npos) {
-      return Operation::None;
+    // Move constructor of std::unique_lock: transfer ownership from
+    // argument(1) to argument(0).
+    if (is_unique_lock_move(name, false)) {
+      guard = call->argument(0);
+      if (call->num_arguments() >= 2) {
+        src_guard = call->argument(1);
+      }
+      return Operation::GuardMove;
     }
     // Constructor of std::lock_guard, std::unique_lock, or std::scoped_lock:
     // argument(0) is the guard `this`. Only std::scoped_lock takes multiple
@@ -247,6 +311,14 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     // std::unique_lock::lock(): argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardRelock;
+  } else if (is_unique_lock_move(name, true)) {
+    // std::unique_lock::operator=(unique_lock&&): transfer ownership from
+    // argument(1) to argument(0).
+    guard = call->argument(0);
+    if (call->num_arguments() >= 2) {
+      src_guard = call->argument(1);
+    }
+    return Operation::GuardMoveAssign;
   } else if (name == "__ikos_pthread_create_wrapper") {
     // Inserted by ikos-pp for std::thread, see ModelStdThreadPass
     start_routine = function_of(call->argument(0));
@@ -282,15 +354,15 @@ boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
 }
 
 boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
-    guard_mutexes(ar::Value* guard) const {
+    guard_mutexes(const State& state, ar::Value* guard) const {
   auto gpts = this->points_to(guard);
   if (!gpts) {
     return boost::none;
   }
   PointsToSet result = PointsToSet::bottom();
   for (MemoryLocation* gmem : *gpts) {
-    auto it = this->_guard_mutexes.find(gmem);
-    if (it != this->_guard_mutexes.end()) {
+    auto it = state.guard_mutexes.find(gmem);
+    if (it != state.guard_mutexes.end()) {
       result.join_with(it->second);
     }
   }
@@ -319,13 +391,16 @@ void ConcurrencyChecker::collect_functions() {
 
         std::vector< ar::Value* > mutexes;
         ar::Value* guard = nullptr;
+        ar::Value* src_guard = nullptr;
         ar::Function* start_routine = nullptr;
-        Operation op = this->classify(call, mutexes, guard, start_routine);
+        Operation op =
+            this->classify(call, mutexes, guard, src_guard, start_routine);
 
         if (op == Operation::Lock || op == Operation::Unlock ||
             op == Operation::GuardLock || op == Operation::GuardAdopt ||
             op == Operation::GuardBind || op == Operation::GuardRelock ||
-            op == Operation::GuardUnlock) {
+            op == Operation::GuardUnlock || op == Operation::GuardMove ||
+            op == Operation::GuardMoveAssign) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -381,8 +456,10 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
 
       std::vector< ar::Value* > mutexes;
       ar::Value* guard = nullptr;
+      ar::Value* src_guard = nullptr;
       ar::Function* start_routine = nullptr;
-      Operation op = this->classify(call, mutexes, guard, start_routine);
+      Operation op =
+          this->classify(call, mutexes, guard, src_guard, start_routine);
       switch (op) {
         case Operation::Lock: {
           // Only a mutex known precisely is definitely held
@@ -406,14 +483,19 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         case Operation::GuardLock:
         case Operation::GuardAdopt:
         case Operation::GuardBind: {
+          if (auto gpts = this->points_to(guard)) {
+            if (gpts->size() == 1) {
+              current.guard_mutexes.erase(*gpts->begin());
+            }
+          }
           for (ar::Value* mutex : mutexes) {
             auto mpts = this->points_to(mutex);
             if (mpts) {
               if (auto gpts = this->points_to(guard)) {
                 for (MemoryLocation* gmem : *gpts) {
-                  auto it = this->_guard_mutexes.find(gmem);
-                  if (it == this->_guard_mutexes.end()) {
-                    this->_guard_mutexes.emplace(gmem, *mpts);
+                  auto it = current.guard_mutexes.find(gmem);
+                  if (it == current.guard_mutexes.end()) {
+                    current.guard_mutexes.emplace(gmem, *mpts);
                   } else {
                     it->second.join_with(*mpts);
                   }
@@ -427,15 +509,57 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
             }
           }
         } break;
+        case Operation::GuardMove:
+        case Operation::GuardMoveAssign: {
+          auto dpts = this->points_to(guard);
+          auto spts =
+              (src_guard != nullptr) ? this->points_to(src_guard) : boost::none;
+          bool self_move = dpts && spts && dpts->size() == 1 &&
+                           spts->size() == 1 &&
+                           *dpts->begin() == *spts->begin();
+          if (self_move) {
+            break;
+          }
+          if (op == Operation::GuardMoveAssign) {
+            // Move assignment releases any mutex currently owned by the target
+            // guard before transferring ownership from the source guard.
+            if (auto dmpts = this->guard_mutexes(current, guard)) {
+              for (MemoryLocation* mem : *dmpts) {
+                current.locks.remove(mem);
+              }
+            }
+          }
+          auto smpts = (src_guard != nullptr)
+                           ? this->guard_mutexes(current, src_guard)
+                           : boost::none;
+          if (dpts) {
+            if (dpts->size() == 1) {
+              current.guard_mutexes.erase(*dpts->begin());
+            }
+            if (smpts) {
+              for (MemoryLocation* dmem : *dpts) {
+                auto it = current.guard_mutexes.find(dmem);
+                if (it == current.guard_mutexes.end()) {
+                  current.guard_mutexes.emplace(dmem, *smpts);
+                } else {
+                  it->second.join_with(*smpts);
+                }
+              }
+            }
+          }
+          if (spts && spts->size() == 1) {
+            current.guard_mutexes.erase(*spts->begin());
+          }
+        } break;
         case Operation::GuardRelock: {
-          if (auto mpts = this->guard_mutexes(guard)) {
+          if (auto mpts = this->guard_mutexes(current, guard)) {
             if (mpts->size() == 1) {
               current.locks.add(*mpts->begin());
             }
           }
         } break;
         case Operation::GuardUnlock: {
-          if (auto mpts = this->guard_mutexes(guard)) {
+          if (auto mpts = this->guard_mutexes(current, guard)) {
             for (MemoryLocation* mem : *mpts) {
               current.locks.remove(mem);
             }
@@ -492,14 +616,21 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
   } else if (auto call = dyn_cast< ar::CallBase >(stmt)) {
     std::vector< ar::Value* > mutexes;
     ar::Value* guard = nullptr;
+    ar::Value* src_guard = nullptr;
     ar::Function* start_routine = nullptr;
-    Operation op = this->classify(call, mutexes, guard, start_routine);
+    Operation op =
+        this->classify(call, mutexes, guard, src_guard, start_routine);
     if (op == Operation::Lock || op == Operation::GuardLock) {
       for (ar::Value* mutex : mutexes) {
         this->check_lock(call, mutex, this->points_to(mutex), call_context);
       }
     } else if (op == Operation::GuardRelock && guard != nullptr) {
-      this->check_lock(call, guard, this->guard_mutexes(guard), call_context);
+      auto state_it = this->_states.find(call);
+      boost::optional< PointsToSet > mpts =
+          (state_it != this->_states.end())
+              ? this->guard_mutexes(state_it->second, guard)
+              : boost::none;
+      this->check_lock(call, guard, mpts, call_context);
     }
   }
 }
