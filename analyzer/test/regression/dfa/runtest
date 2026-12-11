@@ -58,4 +58,8 @@ if __name__ == '__main__':
     t.add(Test('test-5-delete-array.cpp', 'test-5-delete-array.cpp', 'dfa', 'error'))
     t.add(Test('test-6-offset-error.c', 'test-6-offset-error.c (upstream #344)',
                'dfa', 'error', line_checks=[(5, 'error')]))
+    # test-7: freeing an inttoptr pointer is an invalid free, reported by
+    # the per-location check, not as a non-zero-offset free
+    t.add(Test('test-7-free-inttoptr.c', 'test-7-free-inttoptr.c',
+               'dfa', 'error'))
     t.run()

@@ -65,6 +65,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   a later `lock()` on the guard is then recognised as acquiring it. New
   tests: `concurrency/test-31-unique-lock-timed-race.cpp`,
   `concurrency/test-32-unique-lock-timed-then-lock.cpp`.
+- Double-free checker (review fix): the non-zero-offset `free()` check now
+  only applies when the pointer may point into a dynamic allocation; for
+  other points-to targets (globals, stack variables, `inttoptr` addresses)
+  the per-location invalid-free diagnosis stands instead of a misleading
+  non-zero-offset report. New test: `dfa/test-7-free-inttoptr.c`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

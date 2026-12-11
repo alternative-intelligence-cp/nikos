@@ -43,6 +43,8 @@
 
 #include <ikos/ar/verify/type.hpp>
 
+#include <algorithm>
+
 #include <ikos/analyzer/checker/double_free.hpp>
 #include <ikos/analyzer/support/cast.hpp>
 #include <ikos/analyzer/util/log.hpp>
@@ -280,10 +282,19 @@ DoubleFreeChecker::CheckResult DoubleFreeChecker::check_double_free(
 
   info.put("points_to", points_to_info);
 
-  // Check that the pointer offset is zero (freeing at a non-zero offset is UB)
+  // Check that the pointer offset is zero (freeing at a non-zero offset is
+  // UB). This only applies when the pointer may point into a dynamic
+  // allocation: for any other points-to target (a global, a stack variable,
+  // the absolute zero address of an inttoptr, ...) there is no base
+  // allocation to be offset from, and the per-location results below
+  // already give the right diagnosis.
+  bool any_dyn_alloc =
+      std::any_of(addrs.begin(), addrs.end(), [](MemoryLocation* addr) {
+        return isa< DynAllocMemoryLocation >(addr);
+      });
   auto offset = inv.normal().pointer_offset_to_interval(ptr.var());
   MachineInt zero = MachineInt::zero(offset.bit_width(), offset.sign());
-  if (!offset.contains(zero)) {
+  if (any_dyn_alloc && !offset.contains(zero)) {
     info.put("non_zero_offset", true);
     if (inv.normal().nullity_is_non_null(ptr.var())) {
       if (auto msg = this->display_double_free_check(Result::Error, call)) {
@@ -299,7 +310,7 @@ DoubleFreeChecker::CheckResult DoubleFreeChecker::check_double_free(
               {pointer},
               info};
     }
-  } else if (!offset.is_zero()) {
+  } else if (any_dyn_alloc && !offset.is_zero()) {
     info.put("non_zero_offset", true);
     if (auto msg = this->display_double_free_check(Result::Warning, call)) {
       *msg << ": possible non-zero offset in free()\n";
