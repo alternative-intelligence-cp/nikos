@@ -85,7 +85,9 @@ bool is_guard_method(const std::string& name, bool constructor) {
     std::string suffix = name.substr(prefix.size());
     if (constructor) {
       return suffix.find("EC1E") != std::string::npos ||
-             suffix.find("EC2E") != std::string::npos;
+             suffix.find("EC2E") != std::string::npos ||
+             suffix.find("EC1I") != std::string::npos ||
+             suffix.find("EC2I") != std::string::npos;
     } else {
       for (const char* dtor : {"ED1Ev", "ED2Ev"}) {
         std::string s = dtor;
@@ -293,6 +295,13 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     } else if (call->num_arguments() >= 2 &&
                call->argument(1)->type()->is_pointer()) {
       mutexes.push_back(call->argument(1));
+    }
+    if (name.find("6chrono") != std::string::npos) {
+      // Timed std::unique_lock constructors, taking a std::chrono duration
+      // or time_point, only try to acquire the mutex for a bounded time
+      // and may return without owning it: bind the guard to its mutex
+      // without adding the mutex to the lockset.
+      return Operation::GuardBind;
     }
     if (name.find("12adopt_lock_t") != std::string::npos) {
       return Operation::GuardAdopt;

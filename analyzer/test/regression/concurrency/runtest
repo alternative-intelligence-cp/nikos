@@ -213,6 +213,28 @@ if __name__ == '__main__':
                'test-29-libcpp-unique-lock-move-assign.ll',
                'concurrency', 'unsafe'))
 
+    # test-31: a timed unique_lock constructor may fail to acquire the
+    # mutex, so the write after it is unprotected
+    t.add(Test('test-31-unique-lock-timed-race.cpp',
+               'test-31-unique-lock-timed-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(12, 'warning')]))
+    t.add(Test('test-31-unique-lock-timed-race.cpp',
+               'test-31-unique-lock-timed-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(12, 'warning')]))
+
+    # test-32: after a timed constructor, an explicit lock() on the guard
+    # acquires the mutex, so the write is protected
+    t.add(Test('test-32-unique-lock-timed-then-lock.cpp',
+               'test-32-unique-lock-timed-then-lock.cpp (opt=basic)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic'))
+    t.add(Test('test-32-unique-lock-timed-then-lock.cpp',
+               'test-32-unique-lock-timed-then-lock.cpp (opt=none)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none'))
+
     # test-30: libc++ std::__1::unique_lock move assignment preserving lock across ~a()
     t.add(Test('test-30-libcpp-unique-lock-move-assign-dtor.ll',
                'test-30-libcpp-unique-lock-move-assign-dtor.ll',

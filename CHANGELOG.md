@@ -58,6 +58,13 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `boa/test-ptr-arith-opt-none.c`, `boa/test-ptr-arith-oob-opt-none.c`,
   `concurrency/test-20-std-thread-opt-none.cpp`,
   `concurrency/test-21-std-thread-race-opt-none.cpp`.
+- Concurrency checker (review fix): `std::unique_lock` timed constructors
+  (taking a `std::chrono` duration or time point) are now recognised as
+  guard constructors and bind the guard to its mutex *without* treating the
+  mutex as acquired, since a timed try may return without owning the lock;
+  a later `lock()` on the guard is then recognised as acquiring it. New
+  tests: `concurrency/test-31-unique-lock-timed-race.cpp`,
+  `concurrency/test-32-unique-lock-timed-then-lock.cpp`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.
