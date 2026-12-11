@@ -304,4 +304,14 @@ if __name__ == '__main__':
                ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
                'unsafe',
                line_checks=[(16, 'warning'), (18, 'warning')]))
+    t.add(Test('test-77-realloc-grow-loop.c',
+               'test-77-realloc-grow-loop.c (monotone realloc in grow loop)',
+               ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
+               'error',
+               line_checks=[(10, 'warning'),
+                            (12, 'warning'),
+                            (16, 'warning'),
+                            (18, 'error'),
+                            (20, 'warning')],
+               info_checks=[(18, 'offset', {'type': 'u64', 'lb': 16, 'ub': 8589934588})]))
     t.run()

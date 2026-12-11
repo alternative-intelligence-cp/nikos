@@ -17,6 +17,18 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   caused a false definite uninitialized-variable error on read and made
   subsequent statements unreachable. New test:
   `boa/test-76-realloc-maybe-null.c`.
+- Analysis engine: restore monotonicity and loop soundness in
+  `NumericalExecutionEngine::exec_realloc` when `ptr`'s points-to set already
+  includes the `realloc` allocation site (grow loops). Skipping `mem_copy` under
+  `!old_addrs.contains(new_addr)` left the block definitely uninitialized on the
+  second loop iteration, sending `bottom` along the back-edge so narrowing
+  collapsed the loop invariant to the first iteration and dropped warnings in and
+  after the loop; skipping `addr == new_addr` in the lifetime join also missed
+  that earlier iterations' blocks at the same site may be deallocated. Preserve
+  stored pointer sets across self-aliasing `realloc`, copy and abstract cells
+  monotonically, and join `new_addr`'s lifetime with `Lifetime::deallocated()`
+  whenever `old_addrs` contains `new_addr` (or is `top`). New test:
+  `boa/test-77-realloc-grow-loop.c`.
 
 ## [2.5.0] — 2026-12-11
 

@@ -3263,7 +3263,37 @@ private:
                       "left hand side is not a pointer variable");
 
       new_addr = this->_mem_factory.get_dyn_alloc(call, this->_call_context);
-      if (size.is_machine_int_var()) {
+      const bool aliases_new_addr =
+          !old_addrs.is_top() && old_addrs.contains(new_addr);
+      if (aliases_new_addr) {
+        // When `call` is inside a loop and `ptr` may already point to
+        // `new_addr`, `allocate_memory(..., Uninitialized, ...)` would wipe
+        // `new_addr`'s stored pointer set to empty before `mem_copy` reads it.
+        // Forget only `new_addr`'s scalar cells here so its pointer set
+        // survives to be joined with the other `old_addrs` in `mem_copy`.
+        this->_inv.normal().pointer_assign(lhs.var(), new_addr, Nullity::top());
+        this->_inv.normal().lifetime_set(new_addr, Lifetime::allocated());
+        this->_inv.normal().mem_abstract_reachable(lhs.var());
+        if (!src_must_tainted) {
+          this->_inv.normal().taint_set_memory_overwritten(lhs.var());
+        }
+        if (size.is_machine_int_var()) {
+          if (this->_opts.test(ExecutionEngine::UpdateAllocSizeVar)) {
+            Variable* alloc_size_var =
+                this->_var_factory.get_alloc_size(new_addr);
+            this->_inv.normal().uninit_assert_initialized(size.var());
+            this->_inv.normal().int_assign(alloc_size_var, size.var());
+          }
+        } else if (size.is_machine_int()) {
+          if (this->_opts.test(ExecutionEngine::UpdateAllocSizeVar)) {
+            Variable* alloc_size_var =
+                this->_var_factory.get_alloc_size(new_addr);
+            this->_inv.normal().int_assign(alloc_size_var, size.machine_int());
+          }
+        } else {
+          ikos_unreachable("unexpected size operand");
+        }
+      } else if (size.is_machine_int_var()) {
         this->allocate_memory(lhs.var(),
                               new_addr,
                               Nullity::top(),
@@ -3281,13 +3311,21 @@ private:
         ikos_unreachable("unexpected size operand");
       }
 
-      // Copy data and memory taint to the reallocated block
-      if (old_addrs.is_top() || !old_addrs.contains(new_addr)) {
-        // This should be the size of `ptr` instead of `size`
-        this->_inv.normal().mem_copy(lhs.var(), ptr.var(), size);
-        // mem_copy asserts dest is non-null; restore Nullity::top() since
-        // realloc may return NULL.
-        this->_inv.normal().nullity_set(lhs.var(), Nullity::top());
+      // Copy data and memory taint to the reallocated block. Do not skip
+      // `mem_copy` when `old_addrs` contains `new_addr`: skipping it left
+      // `new_addr` definitely uninitialized once the loop head points-to set
+      // grew to include `new_addr`, making `exec_realloc` non-monotone so
+      // iteration 2 collapsed to bottom and narrowing lost later iterations.
+      // This should be the size of `ptr` instead of `size`
+      this->_inv.normal().mem_copy(lhs.var(), ptr.var(), size);
+      // mem_copy asserts dest is non-null; restore Nullity::top() since
+      // realloc may return NULL.
+      this->_inv.normal().nullity_set(lhs.var(), Nullity::top());
+      if (aliases_new_addr || old_addrs.is_top()) {
+        // Every cell copied when `new_addr` summarizes multiple loop iterations
+        // (or `old_addrs` is top) has top value; normalize `new_addr`'s cell
+        // set to top (`{}`) so `CellSet` stays monotone as `old_addrs` grows.
+        this->_inv.normal().mem_abstract_reachable(lhs.var());
       }
       if (src_must_tainted) {
         this->_inv.normal().taint_set_memory_tainted(lhs.var());
@@ -3306,10 +3344,18 @@ private:
       // unmodified, and tainted. Because ValueDomain cannot relate nullity(lhs)
       // to lifetime(addr), joining the success (Deallocated) and failure
       // (Allocated) outcomes yields Lifetime::top() on previously allocated
-      // blocks.
-      if (!old_addrs.is_bottom() && !old_addrs.is_top()) {
+      // blocks. Include `new_addr` when `old_addrs` contains it (or is top),
+      // since `new_addr` then summarizes both the newly allocated block and the
+      // previous iteration's now-freed block.
+      if (old_addrs.is_top()) {
+        if (new_addr != nullptr) {
+          auto cur_lt = this->_inv.normal().lifetime_to_lifetime(new_addr);
+          cur_lt.join_with(Lifetime::deallocated());
+          this->_inv.normal().lifetime_set(new_addr, cur_lt);
+        }
+      } else if (!old_addrs.is_bottom()) {
         for (MemoryLocation* addr : old_addrs) {
-          if (!isa< DynAllocMemoryLocation >(addr) || addr == new_addr) {
+          if (!isa< DynAllocMemoryLocation >(addr)) {
             continue;
           }
           auto cur_lt = this->_inv.normal().lifetime_to_lifetime(addr);
