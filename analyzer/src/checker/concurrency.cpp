@@ -94,6 +94,18 @@ bool is_guard_method(const std::string& name, bool constructor) {
   return false;
 }
 
+/// \brief Return true if the given mangled name is std::unique_lock<...>::lock()
+/// or unlock()
+bool is_unique_lock_method(const std::string& name, bool lock) {
+  static const std::string prefix = "_ZNSt11unique_lockI";
+  if (name.compare(0, prefix.size(), prefix) != 0) {
+    return false;
+  }
+  const std::string suffix = lock ? "E4lockEv" : "E6unlockEv";
+  return name.size() >= prefix.size() + suffix.size() &&
+         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 } // end anonymous namespace
 
 void ConcurrencyChecker::State::join_with(const State& other) {
@@ -189,11 +201,16 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
       return Operation::GuardAdopt;
     }
     return Operation::GuardLock;
-  } else if (is_guard_method(name, false)) {
-    // Destructor of std::lock_guard or std::unique_lock:
+  } else if (is_guard_method(name, false) ||
+             is_unique_lock_method(name, false)) {
+    // Destructor of std::lock_guard/std::unique_lock or unique_lock::unlock():
     // argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardUnlock;
+  } else if (is_unique_lock_method(name, true)) {
+    // std::unique_lock::lock(): argument(0) is the guard `this`.
+    guard = call->argument(0);
+    return Operation::GuardRelock;
   } else if (name == "__ikos_pthread_create_wrapper") {
     // Inserted by ikos-pp for std::thread, see ModelStdThreadPass
     start_routine = function_of(call->argument(0));
@@ -270,7 +287,7 @@ void ConcurrencyChecker::collect_functions() {
 
         if (op == Operation::Lock || op == Operation::Unlock ||
             op == Operation::GuardLock || op == Operation::GuardAdopt ||
-            op == Operation::GuardUnlock) {
+            op == Operation::GuardRelock || op == Operation::GuardUnlock) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -364,6 +381,13 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
             }
           }
         } break;
+        case Operation::GuardRelock: {
+          if (auto mpts = this->guard_mutexes(guard)) {
+            if (mpts->size() == 1) {
+              current.locks.add(*mpts->begin());
+            }
+          }
+        } break;
         case Operation::GuardUnlock: {
           if (auto mpts = this->guard_mutexes(guard)) {
             for (MemoryLocation* mem : *mpts) {
@@ -426,7 +450,9 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
     Operation op = this->classify(call, mutex, guard, start_routine);
     if ((op == Operation::Lock || op == Operation::GuardLock) &&
         mutex != nullptr) {
-      this->check_lock(call, mutex, call_context);
+      this->check_lock(call, mutex, this->points_to(mutex), call_context);
+    } else if (op == Operation::GuardRelock && guard != nullptr) {
+      this->check_lock(call, guard, this->guard_mutexes(guard), call_context);
     }
   }
 }
@@ -482,9 +508,11 @@ void ConcurrencyChecker::check_memory_access(ar::Statement* stmt,
                        {pointer});
 }
 
-void ConcurrencyChecker::check_lock(ar::CallBase* call,
-                                    ar::Value* mutex,
-                                    CallContext* call_context) {
+void ConcurrencyChecker::check_lock(
+    ar::CallBase* call,
+    ar::Value* mutex,
+    const boost::optional< PointsToSet >& pts,
+    CallContext* call_context) {
   auto state_it = this->_states.find(call);
   if (state_it == this->_states.end() || state_it->second.locks.is_bottom()) {
     return;
@@ -492,7 +520,7 @@ void ConcurrencyChecker::check_lock(ar::CallBase* call,
   const Lockset& locks = state_it->second.locks;
 
   Result result = Result::Ok;
-  if (auto pts = this->points_to(mutex)) {
+  if (pts) {
     bool all_held =
         std::all_of(pts->begin(), pts->end(), [&](MemoryLocation* mem) {
           return locks.contains(mem);

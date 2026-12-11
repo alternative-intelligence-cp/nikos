@@ -76,6 +76,7 @@ private:
     Unlock,
     GuardLock,
     GuardAdopt,
+    GuardRelock,
     GuardUnlock,
     Create,
     Join,
@@ -141,7 +142,8 @@ private:
 
   /// \brief Check the acquisition of a mutex
   void check_lock(ar::CallBase* call,
-                  ar::Value* mutex,
+                  ar::Value* operand,
+                  const boost::optional< PointsToSet >& pts,
                   CallContext* call_context);
 
 }; // end class ConcurrencyChecker

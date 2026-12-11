@@ -105,4 +105,9 @@ if __name__ == '__main__':
     t.add(Test('test-12-adopt-unique-lock.cpp', 'test-12-adopt-unique-lock.cpp (opt=none)',
                'concurrency', 'safe', opt_level='none'))
 
+    # test-13: write after unique_lock::unlock() is unprotected
+    t.add(Test('test-13-unique-lock-unlock.cpp', 'test-13-unique-lock-unlock.cpp',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               line_checks=[(8, 'warning')]))
+
     t.run()
