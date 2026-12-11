@@ -73,6 +73,16 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
 - LLVM frontend (review fix): the `std::thread` modeling pass no longer
   treats the libc++ `std::__1::thread` move constructor as a thread
   creation (it starts no new thread).
+- Concurrency checker (review fix): recognise libc++'s ABI-tagged guard
+  manglings. libc++ 20 tags the lock guards' constructors, destructors,
+  `lock()`, `unlock()` and move operations (`_LIBCPP_HIDE_FROM_ABI`, e.g.
+  `_ZNSt3__110lock_guardINS_5mutexEED2B8ne200100Ev`), so with real libc++
+  headers none of them was recognised while `std::__1::mutex::lock()` was:
+  after `m.lock()` and a guard adopting `m`, the guard's destructor or
+  `unlock()` left `m` in the lockset and later races went unreported. New
+  tests: `concurrency/test-33-libcpp-tagged-adopt-guard.ll`,
+  `concurrency/test-34-libcpp-tagged-unique-lock-unlock.ll`,
+  `concurrency/test-35-libcpp-tagged-unique-lock-safe.ll`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

@@ -66,8 +66,66 @@ ar::Function* function_of(ar::Value* value) {
   return nullptr;
 }
 
+/// \brief Return the position just after the ABI tags that start at `pos` in
+/// the mangled name `name`, or `pos` if no ABI tag starts there
+///
+/// An ABI tag is 'B' followed by a source name, e.g. "B8ne200100". libc++
+/// tags every function it marks _LIBCPP_HIDE_FROM_ABI, which includes the
+/// constructors, destructors, lock() and unlock() of its lock guards, e.g.
+/// _ZNSt3__111unique_lockINS_5mutexEE6unlockB8ne200100Ev. The tag comes right
+/// after the name it applies to (the "C2", "D2" or "6unlock" above).
+std::size_t skip_abi_tags(const std::string& name, std::size_t pos) {
+  while (pos + 1 < name.size() && name[pos] == 'B' && name[pos + 1] >= '0' &&
+         name[pos + 1] <= '9') {
+    std::size_t p = pos + 1;
+    std::size_t len = 0;
+    while (p < name.size() && name[p] >= '0' && name[p] <= '9') {
+      len = len * 10 + static_cast< std::size_t >(name[p] - '0');
+      if (len > name.size()) {
+        return pos;
+      }
+      ++p;
+    }
+    if (len == 0 || p + len > name.size()) {
+      return pos;
+    }
+    pos = p + len;
+  }
+  return pos;
+}
+
+/// \brief Return the positions in `name` just after each occurrence of `head`
+/// followed by optional ABI tags and then `tail`
+std::vector< std::size_t > find_tagged(const std::string& name,
+                                       const char* head,
+                                       const char* tail) {
+  std::vector< std::size_t > result;
+  const std::size_t head_len = std::strlen(head);
+  const std::size_t tail_len = std::strlen(tail);
+  for (std::size_t pos = name.find(head); pos != std::string::npos;
+       pos = name.find(head, pos + 1)) {
+    std::size_t p = skip_abi_tags(name, pos + head_len);
+    if (name.compare(p, tail_len, tail) == 0) {
+      result.push_back(p + tail_len);
+    }
+  }
+  return result;
+}
+
+/// \brief Return true if `head`, optional ABI tags and `tail` end `name`
+bool ends_with_tagged(const std::string& name,
+                      const char* head,
+                      const char* tail) {
+  for (std::size_t end : find_tagged(name, head, tail)) {
+    if (end == name.size()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// \brief Return true if the given mangled name is a constructor or a
-/// destructor of std::lock_guard or std::unique_lock
+/// destructor of std::lock_guard, std::unique_lock or std::scoped_lock
 bool is_guard_method(const std::string& name, bool constructor) {
   for (const char* guard : {"_ZNSt10lock_guardI",
                             "_ZNSt11unique_lockI",
@@ -81,22 +139,20 @@ bool is_guard_method(const std::string& name, bool constructor) {
     }
     // The template arguments end with 'E' (they may contain nested names,
     // e.g, "N2ns5MutexE"), then come the constructor "C1" or "C2", or the
-    // destructor "D1" or "D2", and the 'E' closing the nested name.
+    // destructor "D1" or "D2", possibly ABI tags (libc++), and the 'E'
+    // closing the nested name (or 'I' for a constructor template).
     std::string suffix = name.substr(prefix.size());
     if (constructor) {
-      return suffix.find("EC1E") != std::string::npos ||
-             suffix.find("EC2E") != std::string::npos ||
-             suffix.find("EC1I") != std::string::npos ||
-             suffix.find("EC2I") != std::string::npos;
-    } else {
-      for (const char* dtor : {"ED1Ev", "ED2Ev"}) {
-        std::string s = dtor;
-        if (suffix.size() >= s.size() &&
-            suffix.compare(suffix.size() - s.size(), s.size(), s) == 0) {
+      for (const char* ctor : {"EC1", "EC2"}) {
+        if (!find_tagged(suffix, ctor, "E").empty() ||
+            !find_tagged(suffix, ctor, "I").empty()) {
           return true;
         }
       }
       return false;
+    } else {
+      return ends_with_tagged(suffix, "ED1", "Ev") ||
+             ends_with_tagged(suffix, "ED2", "Ev");
     }
   }
   return false;
@@ -110,14 +166,14 @@ bool is_non_locking_guard_tag(const std::string& name) {
 }
 
 /// \brief Return true if the given mangled name is std::unique_lock<...>::lock()
-/// or unlock()
+/// or unlock(), with or without ABI tags
 bool is_unique_lock_method(const std::string& name, bool lock) {
-  const std::string suffix = lock ? "E4lockEv" : "E6unlockEv";
   for (const char* p : {"_ZNSt11unique_lockI", "_ZNSt3__111unique_lockI"}) {
     std::string prefix = p;
     if (name.compare(0, prefix.size(), prefix) == 0 &&
-        name.size() >= prefix.size() + suffix.size() &&
-        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        ends_with_tagged(name.substr(prefix.size()),
+                         lock ? "E4lock" : "E6unlock",
+                         "Ev")) {
       return true;
     }
   }
@@ -126,8 +182,8 @@ bool is_unique_lock_method(const std::string& name, bool lock) {
 
 /// \brief Return true if the given mangled name is std::unique_lock<...>'s
 /// move constructor (is_assign == false) or move assignment operator
-/// (is_assign == true), covering both libstdc++ and libc++ (std::__1)
-/// regardless of the Itanium ABI substitution index.
+/// (is_assign == true), covering both libstdc++ and libc++ (std::__1, with or
+/// without ABI tags) regardless of the Itanium ABI substitution index.
 bool is_unique_lock_move(const std::string& name, bool is_assign) {
   for (const char* p : {"_ZNSt11unique_lockI", "_ZNSt3__111unique_lockI"}) {
     std::string prefix = p;
@@ -135,15 +191,21 @@ bool is_unique_lock_move(const std::string& name, bool is_assign) {
       continue;
     }
     std::string suffix = name.substr(prefix.size());
-    const char* markers[2] = {is_assign ? "EaSEOS" : "EC1EOS",
-                              is_assign ? "EaSEOS" : "EC2EOS"};
-    for (const char* marker : markers) {
-      std::size_t pos = suffix.rfind(marker);
-      if (pos == std::string::npos) {
-        continue;
-      }
-      std::size_t idx = pos + std::strlen(marker);
-      if (idx < suffix.size() && suffix.back() == '_') {
+    if (suffix.empty() || suffix.back() != '_') {
+      continue;
+    }
+    std::vector< const char* > heads;
+    if (is_assign) {
+      heads = {"EaS"};
+    } else {
+      heads = {"EC1", "EC2"};
+    }
+    for (const char* head : heads) {
+      for (std::size_t idx : find_tagged(suffix, head, "EOS")) {
+        // The parameter is a substitution, "S_" or "S<seq-id>_"
+        if (idx >= suffix.size()) {
+          continue;
+        }
         bool valid_sub = true;
         for (std::size_t i = idx; i + 1 < suffix.size(); ++i) {
           char c = suffix[i];

@@ -240,4 +240,21 @@ if __name__ == '__main__':
                'test-30-libcpp-unique-lock-move-assign-dtor.ll',
                'concurrency', 'safe'))
 
+    # test-33: libc++ ABI-tagged lock_guard adopting a locked mutex; its
+    # destructor releases the mutex, so the second write is a race
+    t.add(Test('test-33-libcpp-tagged-adopt-guard.ll',
+               'test-33-libcpp-tagged-adopt-guard.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
+
+    # test-34: libc++ ABI-tagged unique_lock::unlock() releases the mutex
+    t.add(Test('test-34-libcpp-tagged-unique-lock-unlock.ll',
+               'test-34-libcpp-tagged-unique-lock-unlock.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
+
+    # test-35: libc++ ABI-tagged unique_lock constructor, move constructor,
+    # lock() and unlock() keep every write protected
+    t.add(Test('test-35-libcpp-tagged-unique-lock-safe.ll',
+               'test-35-libcpp-tagged-unique-lock-safe.ll',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv']))
+
     t.run()
