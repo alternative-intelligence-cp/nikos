@@ -130,6 +130,17 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   suppressed data-race warnings. New tests:
   `concurrency/test-38-invoke-lock-catch-race.cpp`,
   `concurrency/test-39-libcpp-tagged-invoke-lock-catch-race.ll`.
+- Concurrency checker (review fix): recognise `std::unique_lock::swap` and
+  `std::swap(unique_lock&, unique_lock&)` (for `libstdc++` and `libc++`, with
+  and without ABI tags) to exchange guard-to-mutex bindings, and soundly drop
+  untrackable lockset entries when a guard operand's points-to set is unknown.
+  Swapping an owning guard with an empty guard (or constructing/transferring an
+  unknown guard) and unlocking or destroying it previously left the mutex in the
+  lockset and hid subsequent races. New tests:
+  `concurrency/test-40-unique-lock-swap-race.cpp`,
+  `concurrency/test-41-unique-lock-std-swap-race.cpp`,
+  `concurrency/test-42-libcpp-tagged-unique-lock-swap-race.ll`,
+  `concurrency/test-43-unknown-guard-race.cpp`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

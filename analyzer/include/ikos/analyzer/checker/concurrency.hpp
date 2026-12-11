@@ -86,6 +86,7 @@ private:
     GuardUnlock,
     GuardMove,
     GuardMoveAssign,
+    GuardSwap,
     Create,
     Join,
   };

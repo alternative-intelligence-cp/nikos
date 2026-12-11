@@ -291,4 +291,41 @@ if __name__ == '__main__':
                'test-39-libcpp-tagged-invoke-lock-catch-race.ll',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
 
+    # test-40: unique_lock::swap exchanges mutex ownership; unlocking the
+    # swapped-to guard releases the mutex
+    t.add(Test('test-40-unique-lock-swap-race.cpp',
+               'test-40-unique-lock-swap-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(11, 'ok'), (13, 'warning')]))
+    t.add(Test('test-40-unique-lock-swap-race.cpp',
+               'test-40-unique-lock-swap-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(11, 'ok'), (13, 'warning')]))
+
+    # test-41: std::swap(unique_lock&, unique_lock&) exchanges mutex ownership
+    t.add(Test('test-41-unique-lock-std-swap-race.cpp',
+               'test-41-unique-lock-std-swap-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(11, 'ok'), (13, 'warning')]))
+    t.add(Test('test-41-unique-lock-std-swap-race.cpp',
+               'test-41-unique-lock-std-swap-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(11, 'ok'), (13, 'warning')]))
+
+    # test-42: libc++ ABI-tagged unique_lock::swap and std::swap
+    t.add(Test('test-42-libcpp-tagged-unique-lock-swap-race.ll',
+               'test-42-libcpp-tagged-unique-lock-swap-race.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
+
+    # test-43: guard with unknown points-to set must not leave mutex locked
+    # after destruction
+    t.add(Test('test-43-unknown-guard-race.cpp',
+               'test-43-unknown-guard-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(14, 'warning')]))
+    t.add(Test('test-43-unknown-guard-race.cpp',
+               'test-43-unknown-guard-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(14, 'warning')]))
+
     t.run()
