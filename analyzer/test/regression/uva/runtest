@@ -93,4 +93,5 @@ if __name__ == '__main__':
     t.add(Test('test-37-error.cpp', 'test-37-error.cpp', 'uva', 'error'))
     t.add(Test('test-38-safe.cpp', 'test-38-safe.cpp', 'uva', 'safe'))
     t.add(Test('test-39-error.cpp', 'test-39-error.cpp', 'uva', 'error'))
+    t.add(Test('test-40-warning.c', 'test-40-warning.c', 'uva', 'unsafe'))
     t.run()
