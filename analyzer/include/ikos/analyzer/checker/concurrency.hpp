@@ -76,6 +76,7 @@ private:
     Unlock,
     GuardLock,
     GuardAdopt,
+    GuardBind,
     GuardRelock,
     GuardUnlock,
     Create,

@@ -94,6 +94,13 @@ bool is_guard_method(const std::string& name, bool constructor) {
   return false;
 }
 
+/// \brief Return true if the given guard constructor uses std::defer_lock_t or
+/// std::try_to_lock_t (so it does not unconditionally acquire the mutex)
+bool is_non_locking_guard_tag(const std::string& name) {
+  return name.find("12defer_lock_t") != std::string::npos ||
+         name.find("13try_to_lock_t") != std::string::npos;
+}
+
 /// \brief Return true if the given mangled name is std::unique_lock<...>::lock()
 /// or unlock()
 bool is_unique_lock_method(const std::string& name, bool lock) {
@@ -200,6 +207,9 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     if (name.find("12adopt_lock_t") != std::string::npos) {
       return Operation::GuardAdopt;
     }
+    if (is_non_locking_guard_tag(name)) {
+      return Operation::GuardBind;
+    }
     return Operation::GuardLock;
   } else if (is_guard_method(name, false) ||
              is_unique_lock_method(name, false)) {
@@ -287,7 +297,8 @@ void ConcurrencyChecker::collect_functions() {
 
         if (op == Operation::Lock || op == Operation::Unlock ||
             op == Operation::GuardLock || op == Operation::GuardAdopt ||
-            op == Operation::GuardRelock || op == Operation::GuardUnlock) {
+            op == Operation::GuardBind || op == Operation::GuardRelock ||
+            op == Operation::GuardUnlock) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -344,7 +355,8 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
       ar::Value* mutex = nullptr;
       ar::Value* guard = nullptr;
       ar::Function* start_routine = nullptr;
-      switch (this->classify(call, mutex, guard, start_routine)) {
+      Operation op = this->classify(call, mutex, guard, start_routine);
+      switch (op) {
         case Operation::Lock: {
           // Only a mutex known precisely is definitely held
           auto pts = this->points_to(mutex);
@@ -361,7 +373,8 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           }
         } break;
         case Operation::GuardLock:
-        case Operation::GuardAdopt: {
+        case Operation::GuardAdopt:
+        case Operation::GuardBind: {
           if (mutex != nullptr) {
             auto mpts = this->points_to(mutex);
             if (mpts) {
@@ -375,7 +388,9 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
                   }
                 }
               }
-              if (mpts->size() == 1) {
+              if ((op == Operation::GuardLock ||
+                   op == Operation::GuardAdopt) &&
+                  mpts->size() == 1) {
                 current.locks.add(*mpts->begin());
               }
             }

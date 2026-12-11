@@ -110,4 +110,9 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                line_checks=[(8, 'warning')]))
 
+    # test-14: unique_lock with std::defer_lock does not acquire the mutex
+    t.add(Test('test-14-defer-lock.cpp', 'test-14-defer-lock.cpp',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               line_checks=[(7, 'warning'), (13, 'warning')]))
+
     t.run()
