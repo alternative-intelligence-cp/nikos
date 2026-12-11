@@ -464,6 +464,11 @@ private:
                       "left hand side is not a pointer variable");
 
       if (base.is_undefined()) {
+        uint64_t bit_width = this->_data_layout.pointers.bit_width;
+        this->_csts.add(AssignCst::create(
+            lhs.var(),
+            AddrOp::create(_ctx.mem_factory->get_absolute_zero(),
+                           MachineIntInterval::top(bit_width, Unsigned))));
         return;
       }
 

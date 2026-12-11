@@ -1614,7 +1614,10 @@ public:
   /// \brief Execute a PointerShift statement
   void exec(ar::PointerShift* s) override {
     if (s->has_undefined_constant_operand()) {
-      this->_inv.set_normal_flow_to_bottom();
+      const ScalarLit& lhs = this->_lit_factory.get_scalar(s->result());
+      ikos_assert_msg(lhs.is_pointer_var(),
+                      "left hand side is not a pointer variable");
+      this->_inv.normal().pointer_assign_undef(lhs.var());
       return;
     }
 
