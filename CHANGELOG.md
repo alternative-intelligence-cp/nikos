@@ -161,6 +161,13 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   taint, eliminating both the lost taint on failure/success and the false
   double-free `error` on `if (!q) free(p);`. New tests:
   `taint/realloc_propagation.c`, `dfa/test-8-realloc-null-free.c`.
+- Pointer pre-analysis (review fix): emit a `top`-offset pointer constraint in
+  `PointerConstraintsGenerator::operator()(ar::PointerShift*)` when an offset
+  term is `undef` (`absolute_zero + top` for a `null` base, `base + top` for a
+  pointer variable) instead of dropping the constraint (`bottom`), matching the
+  `undef` `PointerShift` handling in `NumericalExecutionEngine` and preserving
+  points-to targets for `shared[uninit_idx]`. New test:
+  `concurrency/test-47-undef-offset-race.c`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

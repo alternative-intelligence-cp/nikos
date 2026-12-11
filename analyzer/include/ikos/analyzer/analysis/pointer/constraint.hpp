@@ -475,13 +475,15 @@ private:
       uint64_t bit_width = this->_data_layout.pointers.bit_width;
       MachineIntLinearExpression offset_expr(
           MachineInt::zero(bit_width, Unsigned));
+      bool has_undef_offset = false;
 
       for (auto it = s->term_begin(), et = s->term_end(); it != et; ++it) {
         auto term = *it;
         const ScalarLit& offset = this->_lit_factory.get_scalar(term.second);
 
         if (offset.is_undefined()) {
-          return;
+          has_undef_offset = true;
+          break;
         } else if (offset.is_machine_int()) {
           offset_expr.add(
               mul(term.first, offset.machine_int().cast(bit_width, Unsigned)));
@@ -493,7 +495,9 @@ private:
       }
 
       MachineIntInterval offset_intv =
-          this->_inv.normal().int_to_interval(offset_expr);
+          has_undef_offset
+              ? MachineIntInterval::top(bit_width, Unsigned)
+              : this->_inv.normal().int_to_interval(offset_expr);
       if (offset_intv.is_bottom()) {
         offset_intv = MachineIntInterval::top(bit_width, Unsigned);
       }

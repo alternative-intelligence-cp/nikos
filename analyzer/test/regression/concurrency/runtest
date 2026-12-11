@@ -359,4 +359,12 @@ if __name__ == '__main__':
                'test-46-libcpp-tagged-release-shared-recursive.ll',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv']))
 
+    # test-47: PointerShift with an undef offset (uninitialised array index
+    # promoted to undef by mem2reg under --opt=basic) preserves the base
+    # points-to set at top offset so racy accesses are still reported
+    t.add(Test('test-47-undef-offset-race.c',
+               'test-47-undef-offset-race.c (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', 'worker'],
+               opt_level='basic', line_checks=[(7, 'warning'), (14, 'warning')]))
+
     t.run()
