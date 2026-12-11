@@ -161,6 +161,10 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   taint, eliminating both the lost taint on failure/success and the false
   double-free `error` on `if (!q) free(p);`. New tests:
   `taint/realloc_propagation.c`, `dfa/test-8-realloc-null-free.c`.
+  What users see: after a `realloc` that succeeds, a read through the old
+  pointer is now reported as a `warning`, not an `error` (as it was in `v2.4.1`),
+  and a `free` of the old pointer on the failure path is a `warning`, not a
+  false `error`. Both are still reported.
 - Pointer pre-analysis (review fix): emit a `top`-offset pointer constraint in
   `PointerConstraintsGenerator::operator()(ar::PointerShift*)` when an offset
   term is `undef` (`absolute_zero + top` for a `null` base, `base + top` for a
@@ -176,6 +180,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.
+
+### Known limitations
+
+- The value analysis does not apply a `std::thread`'s writes through a reference
+  (a lambda capturing by reference, or `std::ref`) to the creating function: in
+  `int d = 1; std::thread t([&] { d = 0; }); t.join(); return 10 / d;` the
+  division is not reported. `v2.4.1` behaves the same. The same program with
+  `pthread_create` and a pointer argument is reported.
 
 ## [2.4.1] — 2026-11-27
 
