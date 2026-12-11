@@ -137,4 +137,17 @@ if __name__ == '__main__':
     t.add(Test('test-19-libcpp-thread.ll', 'test-19-libcpp-thread.ll',
                'concurrency', 'unsafe'))
 
+    # test-20: std::thread termination and parity between --opt=basic and --opt=none.
+    # The 'unsafe' verdict is libstdc++'s known false-positive warning inside
+    # bits/std_thread.h (through 'this'), present at --opt=basic as well; this
+    # pair asserts that --opt=none terminates and matches --opt=basic.
+    t.add(Test('test-20-std-thread-opt-none.cpp', 'test-20-std-thread-opt-none.cpp (opt=basic)',
+               'concurrency', 'unsafe', opt_level='basic'))
+    t.add(Test('test-20-std-thread-opt-none.cpp', 'test-20-std-thread-opt-none.cpp (opt=none)',
+               'concurrency', 'unsafe', opt_level='none'))
+
+    # test-21: std::thread race under --opt=none (must terminate, match --opt=basic)
+    t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=none)',
+               'concurrency', 'unsafe', opt_level='none'))
+
     t.run()

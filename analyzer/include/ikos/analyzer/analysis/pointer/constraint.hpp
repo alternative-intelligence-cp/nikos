@@ -494,6 +494,9 @@ private:
 
       MachineIntInterval offset_intv =
           this->_inv.normal().int_to_interval(offset_expr);
+      if (offset_intv.is_bottom()) {
+        offset_intv = MachineIntInterval::top(bit_width, Unsigned);
+      }
       if (base.is_null()) {
         this->_csts.add(
             AssignCst::create(lhs.var(),

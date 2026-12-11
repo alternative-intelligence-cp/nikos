@@ -298,4 +298,5 @@ if __name__ == '__main__':
     t.add(Test('test-inttoptr-undef.ll', 'test-inttoptr-undef.ll (intra, opt=none)', ['boa', 'nullity'], 'error', procedural='intra', opt_level='none'))
     t.add(Test('test-ptrshift-undef.ll', 'test-ptrshift-undef.ll (intra, opt=none)', ['boa', 'nullity'], 'error', procedural='intra', opt_level='none'))
     t.add(Test('test-ptr-arith-opt-none.c', 'test-ptr-arith-opt-none.c (intra, opt=none)', 'boa', 'safe', procedural='intra', opt_level='none'))
+    t.add(Test('test-ptr-arith-oob-opt-none.c', 'test-ptr-arith-oob-opt-none.c (intra, opt=none)', 'boa', 'unsafe', procedural='intra', opt_level='none'))
     t.run()
