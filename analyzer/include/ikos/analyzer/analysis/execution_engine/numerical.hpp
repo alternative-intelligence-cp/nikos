@@ -977,6 +977,12 @@ public:
   /// \brief Execute an UnaryOperation statement
   void exec(ar::UnaryOperation* s) override {
     if (s->has_undefined_constant_operand()) {
+      if (s->op() == ar::UnaryOperation::UIToPtr ||
+          s->op() == ar::UnaryOperation::SIToPtr) {
+        const ScalarLit& lhs = this->_lit_factory.get_scalar(s->result());
+        this->_inv.normal().pointer_assign_undef(lhs.var());
+        return;
+      }
       this->_inv.set_normal_flow_to_bottom();
       return;
     }

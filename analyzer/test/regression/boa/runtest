@@ -295,4 +295,5 @@ if __name__ == '__main__':
     t.add(Test('test-73-unsafe.ll', 'test-73-unsafe.ll (variadic extern)', 'boa', 'unsafe'))
     t.add(Test('test-74-unsafe.ll', 'test-74-unsafe.ll (indirect call)', 'boa', 'unsafe'))
     t.add(Test('test-75.c', 'test-75.c (ikos#340, zero fill from a variable)', 'boa', 'safe'))
+    t.add(Test('test-inttoptr-undef.ll', 'test-inttoptr-undef.ll (intra, opt=none)', ['boa', 'nullity'], 'error', procedural='intra', opt_level='none'))
     t.run()

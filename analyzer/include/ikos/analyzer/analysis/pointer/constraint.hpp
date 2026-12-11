@@ -383,7 +383,14 @@ private:
           const ScalarLit& lhs = this->_lit_factory.get_scalar(s->result());
           const ScalarLit& rhs = this->_lit_factory.get_scalar(s->operand());
 
-          if (rhs.is_machine_int()) {
+          if (rhs.is_undefined()) {
+            this->_csts.add(
+                AssignCst::create(lhs.var(),
+                                  AddrOp::create(_ctx.mem_factory
+                                                     ->get_absolute_zero(),
+                                                 MachineIntInterval::top(
+                                                     bit_width, Unsigned))));
+          } else if (rhs.is_machine_int()) {
             auto offset = rhs.machine_int().cast(bit_width, Unsigned);
             this->_csts.add(
                 AssignCst::create(lhs.var(),
