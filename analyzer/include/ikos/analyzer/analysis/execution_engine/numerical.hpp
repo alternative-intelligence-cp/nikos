@@ -3139,6 +3139,41 @@ private:
   /// minimum sized object is allocated and the original object is freed.  When
   /// extending a region allocated with calloc(3), realloc(3) does not guarantee
   /// that the additional memory is also zero-filled.
+  /// \brief Execute `realloc(NULL, size)`, which behaves like `malloc(size)`
+  void exec_realloc_null(ar::CallBase* call) {
+    const ScalarLit& size = this->_lit_factory.get_scalar(call->argument(1));
+
+    if (call->has_result()) {
+      const ScalarLit& lhs = this->_lit_factory.get_scalar(call->result());
+      ikos_assert_msg(lhs.is_pointer_var(),
+                      "left hand side is not a pointer variable");
+
+      MemoryLocation* new_addr =
+          this->_mem_factory.get_dyn_alloc(call, this->_call_context);
+      if (size.is_machine_int_var()) {
+        this->allocate_memory(lhs.var(),
+                              new_addr,
+                              Nullity::top(),
+                              Lifetime::allocated(),
+                              MemoryInitialValue::Uninitialized,
+                              size.var());
+      } else if (size.is_machine_int()) {
+        this->allocate_memory(lhs.var(),
+                              new_addr,
+                              Nullity::top(),
+                              Lifetime::allocated(),
+                              MemoryInitialValue::Uninitialized,
+                              size.machine_int());
+      } else {
+        ikos_unreachable("unexpected size operand");
+      }
+    } else if (size.is_machine_int_var()) {
+      this->_inv.normal().uninit_assert_initialized(size.var());
+    }
+
+    this->_inv.normal().normalize();
+  }
+
   void exec_realloc(ar::CallBase* call) {
     this->init_global_operands(call);
 
@@ -3150,42 +3185,74 @@ private:
       return;
     }
 
-    PointsToSet old_addrs = PointsToSet::bottom();
-    bool ptr_definitely_non_null = false;
-    bool ptr_maybe_non_null = false;
+    if (ptr.is_null()) {
+      this->exec_realloc_null(call);
+      return;
+    }
 
-    if (ptr.is_pointer_var()) {
-      this->_inv.normal().uninit_assert_initialized(ptr.var());
+    ikos_assert_msg(ptr.is_pointer_var(), "unexpected pointer operand");
+
+    this->_inv.normal().uninit_assert_initialized(ptr.var());
+    this->_inv.normal().normalize();
+    if (this->_inv.is_normal_flow_bottom()) {
+      return;
+    }
+
+    Nullity ptr_nullity = this->_inv.normal().nullity_to_nullity(ptr.var());
+    if (ptr_nullity.is_null()) {
+      this->exec_realloc_null(call);
+      return;
+    }
+
+    boost::optional< AbstractDomain > null_branch = boost::none;
+    if (!ptr_nullity.is_non_null()) {
+      // `ptr` may be NULL (`Nullity::top()`): evaluate the `ptr == NULL`
+      // (`malloc`) outcome separately and join it with the `ptr != NULL`
+      // outcome so that old data is preserved when `ptr` is non-null while
+      // keeping the newly allocated block possibly uninitialized when `ptr` is
+      // NULL.
+      AbstractDomain tmp = this->_inv;
+      tmp.normal().nullity_assert_null(ptr.var());
+      tmp.normal().normalize();
+      if (!tmp.is_normal_flow_bottom()) {
+        std::swap(this->_inv, tmp);
+        this->exec_realloc_null(call);
+        std::swap(this->_inv, tmp);
+        null_branch = std::move(tmp);
+      }
+
+      this->_inv.normal().nullity_assert_non_null(ptr.var());
       this->_inv.normal().normalize();
       if (this->_inv.is_normal_flow_bottom()) {
+        if (null_branch) {
+          this->_inv = std::move(*null_branch);
+        }
         return;
       }
+    }
 
-      Nullity ptr_nullity = this->_inv.normal().nullity_to_nullity(ptr.var());
-      ptr_definitely_non_null = ptr_nullity.is_non_null();
-      ptr_maybe_non_null = !ptr_nullity.is_null() && !ptr_nullity.is_bottom();
-
-      if (ptr_maybe_non_null) {
-        this->refine_addresses(ptr.var());
-        old_addrs = this->_inv.normal().pointer_to_points_to(ptr.var());
-        if (ptr_definitely_non_null && old_addrs.size() == 1 &&
-            !isa< DynAllocMemoryLocation >(*old_addrs.begin())) {
-          // realloc() on a non-null, non-heap pointer is undefined behavior
-          this->_inv.set_normal_flow_to_bottom();
-          return;
-        }
+    // Here `this->_inv` represents the `ptr != NULL` path.
+    this->refine_addresses(ptr.var());
+    PointsToSet old_addrs = this->_inv.normal().pointer_to_points_to(ptr.var());
+    if (old_addrs.is_empty() ||
+        (old_addrs.size() == 1 &&
+         !isa< DynAllocMemoryLocation >(*old_addrs.begin()))) {
+      // realloc() on a non-null, non-heap pointer is undefined behavior
+      if (null_branch) {
+        this->_inv = std::move(*null_branch);
+      } else {
+        this->_inv.set_normal_flow_to_bottom();
       }
-    } else {
-      ikos_assert_msg(ptr.is_null(), "unexpected pointer operand");
+      return;
     }
 
     // Snapshot source taint before allocate_memory(), in case `call` is inside
     // a loop where `ptr` already aliases `new_addr`.
     bool src_must_tainted =
-        ptr_definitely_non_null && this->taint_enabled() &&
+        this->taint_enabled() &&
         this->_inv.normal().taint_is_memory_tainted(ptr.var());
     bool src_may_tainted =
-        ptr_maybe_non_null && this->taint_enabled() &&
+        this->taint_enabled() &&
         this->_inv.normal().taint_is_memory_possibly_tainted(ptr.var());
 
     // Allocate the memory
@@ -3215,8 +3282,7 @@ private:
       }
 
       // Copy data and memory taint to the reallocated block
-      if (ptr_definitely_non_null &&
-          (old_addrs.is_top() || !old_addrs.contains(new_addr))) {
+      if (old_addrs.is_top() || !old_addrs.contains(new_addr)) {
         // This should be the size of `ptr` instead of `size`
         this->_inv.normal().mem_copy(lhs.var(), ptr.var(), size);
         // mem_copy asserts dest is non-null; restore Nullity::top() since
@@ -3228,30 +3294,33 @@ private:
       } else if (src_may_tainted) {
         this->_inv.normal().taint_set_memory_possibly_tainted(lhs.var());
       }
+    } else if (size.is_machine_int_var()) {
+      this->_inv.normal().uninit_assert_initialized(size.var());
     }
 
     this->_inv.normal().normalize();
 
-    if (this->_inv.is_normal_flow_bottom()) {
-      // If the mem_copy generated an error
-      return;
+    if (!this->_inv.is_normal_flow_bottom()) {
+      // Update the old allocation's lifetime without forgetting its contents or
+      // taint: when realloc() returns NULL, the old block remains allocated,
+      // unmodified, and tainted. Because ValueDomain cannot relate nullity(lhs)
+      // to lifetime(addr), joining the success (Deallocated) and failure
+      // (Allocated) outcomes yields Lifetime::top() on previously allocated
+      // blocks.
+      if (!old_addrs.is_bottom() && !old_addrs.is_top()) {
+        for (MemoryLocation* addr : old_addrs) {
+          if (!isa< DynAllocMemoryLocation >(addr) || addr == new_addr) {
+            continue;
+          }
+          auto cur_lt = this->_inv.normal().lifetime_to_lifetime(addr);
+          cur_lt.join_with(Lifetime::deallocated());
+          this->_inv.normal().lifetime_set(addr, cur_lt);
+        }
+      }
     }
 
-    // Update the old allocation's lifetime without forgetting its contents or
-    // taint: when realloc() returns NULL, the old block remains allocated,
-    // unmodified, and tainted. Because ValueDomain cannot relate nullity(lhs)
-    // to lifetime(addr), joining the success (Deallocated) and failure
-    // (Allocated) outcomes yields Lifetime::top() on previously allocated
-    // blocks.
-    if (ptr_maybe_non_null && !old_addrs.is_bottom() && !old_addrs.is_top()) {
-      for (MemoryLocation* addr : old_addrs) {
-        if (!isa< DynAllocMemoryLocation >(addr) || addr == new_addr) {
-          continue;
-        }
-        auto cur_lt = this->_inv.normal().lifetime_to_lifetime(addr);
-        cur_lt.join_with(Lifetime::deallocated());
-        this->_inv.normal().lifetime_set(addr, cur_lt);
-      }
+    if (null_branch) {
+      this->_inv.join_with(std::move(*null_branch));
     }
   }
 

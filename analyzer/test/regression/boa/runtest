@@ -299,4 +299,9 @@ if __name__ == '__main__':
     t.add(Test('test-ptrshift-undef.ll', 'test-ptrshift-undef.ll (intra, opt=none)', ['boa', 'nullity'], 'error', procedural='intra', opt_level='none'))
     t.add(Test('test-ptr-arith-opt-none.c', 'test-ptr-arith-opt-none.c (intra, opt=none)', 'boa', 'safe', procedural='intra', opt_level='none'))
     t.add(Test('test-ptr-arith-oob-opt-none.c', 'test-ptr-arith-oob-opt-none.c (intra, opt=none)', 'boa', 'unsafe', procedural='intra', opt_level='none'))
+    t.add(Test('test-76-realloc-maybe-null.c',
+               'test-76-realloc-maybe-null.c (realloc on maybe-null pointer)',
+               ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
+               'unsafe',
+               line_checks=[(16, 'warning'), (18, 'warning')]))
     t.run()

@@ -6,6 +6,18 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
+## [Unreleased]
+
+### Fixed
+
+- Analysis engine: when `realloc(ptr, size)` receives a pointer whose nullity is
+  `top` (may be `NULL` or non-null), join the `ptr == NULL` (`malloc`) and
+  `ptr != NULL` (copy, taint propagation, and lifetime join) outcomes instead of
+  skipping `mem_copy` and leaving the new block definitely uninitialized, which
+  caused a false definite uninitialized-variable error on read and made
+  subsequent statements unreachable. New test:
+  `boa/test-76-realloc-maybe-null.c`.
+
 ## [2.5.0] — 2026-12-11
 
 ### Fixed
