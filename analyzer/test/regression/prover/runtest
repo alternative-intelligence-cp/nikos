@@ -201,4 +201,8 @@ if __name__ == '__main__':
     t.add(Test('test-29.cpp', 'test-29.cpp (partitioning=return)', 'prover', 'safe',
                options=['-add-partitioning-variables',
                         '-enable-partitioning-domain']))
+    t.add(Test('test-30-realloc-null.c',
+               'test-30-realloc-null.c (upstream #343)',
+               'prover', 'error',
+               line_checks=[(9, 'error')]))
     t.run()

@@ -3163,6 +3163,9 @@ private:
           !this->_inv.normal().nullity_is_null(ptr.var())) {
         // This should be the size of `ptr` instead of `size`
         this->_inv.normal().mem_copy(lhs.var(), ptr.var(), size);
+        // mem_copy asserts dest is non-null; restore Nullity::top() since
+        // realloc may return NULL.
+        this->_inv.normal().nullity_set(lhs.var(), Nullity::top());
       }
     }
 
