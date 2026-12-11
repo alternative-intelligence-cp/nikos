@@ -178,4 +178,44 @@ if __name__ == '__main__':
     t.add(Test('test-25-libcpp-unique-lock-move.ll', 'test-25-libcpp-unique-lock-move.ll',
                'concurrency', 'unsafe'))
 
+    # test-26: move assignment from empty unique_lock releases target's mutex
+    t.add(Test('test-26-unique-lock-move-assign-empty-race.cpp',
+               'test-26-unique-lock-move-assign-empty-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(10, 'warning')]))
+    t.add(Test('test-26-unique-lock-move-assign-empty-race.cpp',
+               'test-26-unique-lock-move-assign-empty-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(10, 'warning')]))
+
+    # test-27: control (b.unlock() in place of move assignment)
+    t.add(Test('test-27-unique-lock-move-assign-empty-control.cpp',
+               'test-27-unique-lock-move-assign-empty-control.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(10, 'warning')]))
+    t.add(Test('test-27-unique-lock-move-assign-empty-control.cpp',
+               'test-27-unique-lock-move-assign-empty-control.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(10, 'warning')]))
+
+    # test-28: safe twin (b keeps m2 locked)
+    t.add(Test('test-28-unique-lock-move-assign-empty-safe.cpp',
+               'test-28-unique-lock-move-assign-empty-safe.cpp (opt=basic)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic'))
+    t.add(Test('test-28-unique-lock-move-assign-empty-safe.cpp',
+               'test-28-unique-lock-move-assign-empty-safe.cpp (opt=none)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none'))
+
+    # test-29: libc++ std::__1::unique_lock move assignment releasing target mutex
+    t.add(Test('test-29-libcpp-unique-lock-move-assign.ll',
+               'test-29-libcpp-unique-lock-move-assign.ll',
+               'concurrency', 'unsafe'))
+
+    # test-30: libc++ std::__1::unique_lock move assignment preserving lock across ~a()
+    t.add(Test('test-30-libcpp-unique-lock-move-assign-dtor.ll',
+               'test-30-libcpp-unique-lock-move-assign-dtor.ll',
+               'concurrency', 'safe'))
+
     t.run()
