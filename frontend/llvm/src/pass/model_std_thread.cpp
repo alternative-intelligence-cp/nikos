@@ -9,6 +9,8 @@
  *
  ******************************************************************************/
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/ADT/StringRef.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
@@ -28,6 +30,27 @@ namespace {
 /// This pass intercepts calls to std::thread::_State_impl constructors, finds
 /// the corresponding virtual _M_run method, and inserts a call to
 /// __ikos_pthread_create_wrapper with the _M_run function and the state object.
+/// \brief Return true if `name` is the libc++ std::__1::thread move
+/// constructor, e.g. _ZNSt3__16threadC2EOS0_, or, with the ABI tag that
+/// libc++ 20 puts on _LIBCPP_HIDE_FROM_ABI members,
+/// _ZNSt3__16threadC2B8ne200100EOS0_
+static bool is_libcxx_thread_move_ctor(StringRef name) {
+  if (!name.consume_front("_ZNSt3__16threadC1") &&
+      !name.consume_front("_ZNSt3__16threadC2")) {
+    return false;
+  }
+  // Skip ABI tags: 'B' followed by a <source-name> (length, then characters)
+  while (name.size() > 1 && name.front() == 'B' && isDigit(name[1])) {
+    name = name.drop_front(1);
+    unsigned len = 0;
+    if (name.consumeInteger(10, len) || len == 0 || len > name.size()) {
+      return false;
+    }
+    name = name.drop_front(len);
+  }
+  return name.starts_with("EOS");
+}
+
 struct ModelStdThreadPass final : public ModulePass {
   static char ID;
 
@@ -105,8 +128,7 @@ struct ModelStdThreadPass final : public ModulePass {
               }
             } else if ((name.starts_with("_ZNSt3__16threadC1") ||
                         name.starts_with("_ZNSt3__16threadC2")) &&
-                       !name.starts_with("_ZNSt3__16threadC1EOS") &&
-                       !name.starts_with("_ZNSt3__16threadC2EOS") &&
+                       !is_libcxx_thread_move_ctor(name) &&
                        call->arg_size() >= 2) {
               // libc++ std::__1::thread::thread(F&& f, Args&&... args).
               // The move constructor (second argument is a thread&&, not a

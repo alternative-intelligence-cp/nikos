@@ -257,4 +257,10 @@ if __name__ == '__main__':
                'test-35-libcpp-tagged-unique-lock-safe.ll',
                'concurrency', 'safe', entry_points=['main', '_Z6workerPv']))
 
+    # test-36: the ABI-tagged libc++ std::thread move constructor starts no
+    # thread, so the write after joining the moved-to thread is sequential
+    t.add(Test('test-36-libcpp-thread-move-tagged.ll',
+               'test-36-libcpp-thread-move-tagged.ll',
+               'concurrency', 'safe'))
+
     t.run()

@@ -83,6 +83,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   tests: `concurrency/test-33-libcpp-tagged-adopt-guard.ll`,
   `concurrency/test-34-libcpp-tagged-unique-lock-unlock.ll`,
   `concurrency/test-35-libcpp-tagged-unique-lock-safe.ll`.
+- LLVM frontend (review fix): the libc++ `std::thread` move constructor is
+  also excluded when it carries libc++ 20's ABI tag
+  (`_ZNSt3__16threadC2B8ne200100EOS0_`, the name real libc++ 20 headers
+  produce); the previous check matched only the untagged name. New test:
+  `concurrency/test-36-libcpp-thread-move-tagged.ll`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.
