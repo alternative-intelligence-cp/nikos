@@ -103,6 +103,17 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   example after any `std::thread` construction. Adding `-a=concurrency` no
   longer changes the other checkers' results. Present in v2.4.1. New test:
   `concurrency/test-37-callee-malloc-race.c`.
+- LLVM frontend (review fix): a libstdc++ `std::thread` construction is now
+  also a thread creation in the function that constructs it. The pass marked
+  only the `_State_impl` constructor inside `std::thread`'s own (template)
+  constructor, and the concurrency checker counts threads per function, so
+  `main` never had a running thread and a race in `main` between creating
+  and joining a libstdc++ `std::thread` went unreported (the libc++ path
+  already marked the caller). Present in v2.4.1.
+- Tests (review fix): `concurrency/test-21-std-thread-race-opt-none.cpp` now
+  checks the race line in `main`, at `--opt=basic` and `--opt=none`. Its
+  `unsafe` verdict came only from the false positive in `bits/std_thread.h`
+  noted for test-20, so it passed while the race was missed.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

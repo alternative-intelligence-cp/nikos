@@ -126,6 +126,30 @@ struct ModelStdThreadPass final : public ModulePass {
                   changed = true;
                 }
               }
+            } else if ((name.starts_with("_ZNSt6threadC1I") ||
+                        name.starts_with("_ZNSt6threadC2I")) &&
+                       call->arg_size() >= 2) {
+              // libstdc++ std::thread::thread(F&& f, Args&&... args), a
+              // template constructor (the move constructor is not a template).
+              // Its body holds the _State_impl constructor handled above, but
+              // the concurrency checker counts the threads of each function
+              // separately, so the caller needs its own thread creation too.
+              Value* state_ptr = call->getArgOperand(0);
+              Value* start_fn = call->getArgOperand(1);
+
+              IRBuilder<> builder(M.getContext());
+              if (auto* invoke = dyn_cast< InvokeInst >(call)) {
+                builder.SetInsertPoint(invoke->getNormalDest(),
+                                       invoke->getNormalDest()
+                                           ->getFirstInsertionPt());
+              } else {
+                builder.SetInsertPoint(call->getNextNode());
+              }
+              Value* casted_fn = builder.CreateBitCast(start_fn, void_ptr_ty);
+              Value* casted_state =
+                  builder.CreateBitCast(state_ptr, void_ptr_ty);
+              builder.CreateCall(wrapper_callee, {casted_fn, casted_state});
+              changed = true;
             } else if ((name.starts_with("_ZNSt3__16threadC1") ||
                         name.starts_with("_ZNSt3__16threadC2")) &&
                        !is_libcxx_thread_move_ctor(name) &&

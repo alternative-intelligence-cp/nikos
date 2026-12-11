@@ -146,9 +146,15 @@ if __name__ == '__main__':
     t.add(Test('test-20-std-thread-opt-none.cpp', 'test-20-std-thread-opt-none.cpp (opt=none)',
                'concurrency', 'unsafe', opt_level='none'))
 
-    # test-21: std::thread race under --opt=none (must terminate, match --opt=basic)
+    # test-21: std::thread race under --opt=none (must terminate, match --opt=basic).
+    # The line check is the race in main: the 'unsafe' verdict alone is also
+    # given by the false positive in bits/std_thread.h noted for test-20.
+    t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=basic)',
+               'concurrency', 'unsafe', opt_level='basic',
+               line_checks=[(11, 'warning')]))
     t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=none)',
-               'concurrency', 'unsafe', opt_level='none'))
+               'concurrency', 'unsafe', opt_level='none',
+               line_checks=[(11, 'warning')]))
 
     # test-22: write after unlocking a move-constructed unique_lock is a race
     t.add(Test('test-22-unique-lock-move-race.cpp', 'test-22-unique-lock-move-race.cpp (opt=basic)',
