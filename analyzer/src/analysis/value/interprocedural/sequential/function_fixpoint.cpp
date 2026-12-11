@@ -55,6 +55,12 @@ namespace sequential {
 
 namespace {
 
+// The pointer analysis, run here only for the concurrency checker, names a
+// dynamic allocation without a call context, while this value analysis names
+// it with one. Refining with it empties the points-to set of every pointer to
+// memory allocated in a callee and cuts the flow, so the interprocedural value
+// analysis does not use it (as in IKOS, where it only runs intraprocedurally).
+
 /// \brief Numerical execution engine
 using NumericalExecutionEngineT = NumericalExecutionEngine< AbstractDomain >;
 
@@ -234,9 +240,7 @@ AbstractDomain FunctionFixpoint::analyze_node(ar::BasicBlock* bb,
                   this->_call_context,
                   ExecutionEngine::UpdateAllocSizeVar,
                   /* liveness = */ this->_ctx.liveness,
-                  /* pointer_info = */ this->_ctx.pointer == nullptr
-                      ? nullptr
-                      : &this->_ctx.pointer->results());
+                  /* pointer_info = */ nullptr);
   InlineCallExecutionEngineT call_exec_engine(this->_ctx,
                                               exec_engine,
                                               *this,
@@ -284,9 +288,7 @@ AbstractDomain FunctionFixpoint::analyze_edge(ar::BasicBlock* src,
                   this->_call_context,
                   ExecutionEngine::UpdateAllocSizeVar,
                   /* liveness = */ this->_ctx.liveness,
-                  /* pointer_info = */ this->_ctx.pointer == nullptr
-                      ? nullptr
-                      : &this->_ctx.pointer->results());
+                  /* pointer_info = */ nullptr);
   exec_engine.exec_edge(src, dest);
   return std::move(exec_engine.inv());
 }
@@ -318,9 +320,7 @@ void FunctionFixpoint::process_post(ar::BasicBlock* bb,
                     this->_call_context,
                     ExecutionEngine::UpdateAllocSizeVar,
                     /* liveness = */ this->_ctx.liveness,
-                    /* pointer_info = */ this->_ctx.pointer == nullptr
-                        ? nullptr
-                        : &this->_ctx.pointer->results());
+                    /* pointer_info = */ nullptr);
     InlineCallExecutionEngineT call_exec_engine(this->_ctx,
                                                 exec_engine,
                                                 *this,
@@ -341,9 +341,7 @@ void FunctionFixpoint::run_checks() {
                     this->_call_context,
                     ExecutionEngine::UpdateAllocSizeVar,
                     /* liveness = */ this->_ctx.liveness,
-                    /* pointer_info = */ this->_ctx.pointer == nullptr
-                        ? nullptr
-                        : &this->_ctx.pointer->results());
+                    /* pointer_info = */ nullptr);
     InlineCallExecutionEngineT call_exec_engine(this->_ctx,
                                                 exec_engine,
                                                 *this,

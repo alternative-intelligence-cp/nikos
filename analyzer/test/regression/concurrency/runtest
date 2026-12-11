@@ -263,4 +263,10 @@ if __name__ == '__main__':
                'test-36-libcpp-thread-move-tagged.ll',
                'concurrency', 'safe'))
 
+    # test-37: memory allocated in a called function keeps main reachable when
+    # the pointer analysis runs (it runs for the concurrency checker)
+    t.add(Test('test-37-callee-malloc-race.c', 'test-37-callee-malloc-race.c',
+               'concurrency', 'unsafe', entry_points=['main', 'worker'],
+               line_checks=[(29, 'warning')]))
+
     t.run()

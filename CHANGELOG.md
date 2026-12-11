@@ -93,6 +93,16 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   Before, its only function was `main` with no thread, so the write was never
   suspicious and the test passed even on a build that recognised no libc++
   name (it passes on v2.4.1's binaries).
+- Analyzer (review fix): the interprocedural value analysis no longer
+  refines pointers with the pointer analysis. That analysis runs in
+  interprocedural mode only for the concurrency checker, and it names a
+  dynamic allocation without a call context, so every pointer to memory
+  allocated in a called function got an empty points-to set and the rest of
+  the caller was unreachable: with `-a=concurrency`, no check (data race,
+  buffer overflow or any other) was reported after such an allocation, for
+  example after any `std::thread` construction. Adding `-a=concurrency` no
+  longer changes the other checkers' results. Present in v2.4.1. New test:
+  `concurrency/test-37-callee-malloc-race.c`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.
