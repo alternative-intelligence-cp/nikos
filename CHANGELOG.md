@@ -168,6 +168,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `undef` `PointerShift` handling in `NumericalExecutionEngine` and preserving
   points-to targets for `shared[uninit_idx]`. New test:
   `concurrency/test-47-undef-offset-race.c`.
+- Tests (review fix): pass `_Z6workerv` in `entry_points` and assert both thread
+  sides in `concurrency/test-19-libcpp-thread.ll` and
+  `concurrency/test-21-std-thread-race-opt-none.cpp`, and assert in
+  `dfa/test-7-free-inttoptr.c` (`libruntest.py` `info_checks`) that
+  `checks.info` does not carry `non_zero_offset`.
 - Tests: add `ValueDomain::mem_set` unit test (`core-domain-memory-value`) and
   UVA regression test (`uva/test-40-warning.c`) complementing v2.4.1's fix for
   upstream #340/#342.

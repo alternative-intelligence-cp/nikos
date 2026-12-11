@@ -41,6 +41,7 @@
 ###############################################################################
 import argparse
 import atexit
+import json
 import os
 import shutil
 import sqlite3
@@ -240,6 +241,22 @@ class Database:
         self.cursor.execute('SELECT checks.status FROM checks INNER JOIN statements ON checks.statement_id = statements.id WHERE statements.line=%d' % line)
         return [row[0] for row in self.cursor.fetchall()]
 
+    def get_function_status(self, func_name):
+        self.cursor.execute(
+            'SELECT checks.status FROM checks '
+            'INNER JOIN statements ON checks.statement_id = statements.id '
+            'INNER JOIN functions ON statements.function_id = functions.id '
+            'WHERE functions.name=?',
+            (func_name,))
+        return [row[0] for row in self.cursor.fetchall()]
+
+    def get_line_infos(self, line):
+        self.cursor.execute(
+            'SELECT checks.info FROM checks '
+            'INNER JOIN statements ON checks.statement_id = statements.id '
+            'WHERE statements.line=%d' % line)
+        return [json.loads(row[0]) if row[0] else {} for row in self.cursor.fetchall()]
+
 
 class TestResult:
     def __init__(self, code, comments=None):
@@ -263,7 +280,9 @@ class Test:
                  entry_points=None,
                  procedural=None,
                  options=None,
-                 line_checks=None):
+                 line_checks=None,
+                 function_checks=None,
+                 info_checks=None):
         if not isinstance(analyses, list):
             analyses = [analyses]
 
@@ -282,6 +301,8 @@ class Test:
         self.procedural = procedural or 'inter'
         self.options = options or []
         self.line_checks = line_checks or []
+        self.function_checks = function_checks or []
+        self.info_checks = info_checks or []
 
     def run(self, root, output_db):
         fullpath = os.path.join(root, self.filename)
@@ -412,6 +433,46 @@ class Test:
                     ret.add_comment('improvement: IKOS returned the right result '
                                     '(%s) for line %d and not the expected one (%s).'
                                     % (line_result, line_num, line_expected))
+
+            # Function-level check
+            for func_name, func_expected in self.function_checks:
+                assert func_expected in ('ok', 'warning', 'error', 'unreachable')
+                statuses = db.get_function_status(func_name)
+                if Result.ERROR in statuses:
+                    fres = 'error'
+                elif Result.WARNING in statuses:
+                    fres = 'warning'
+                elif Result.OK in statuses and all(s in (Result.OK, Result.UNREACHABLE) for s in statuses):
+                    fres = 'ok'
+                elif statuses and all(s == Result.UNREACHABLE for s in statuses):
+                    fres = 'unreachable'
+                else:
+                    fres = 'unknown'
+
+                if fres != func_expected:
+                    ret.code = 'FAIL'
+                    ret.add_comment('Got status "%s" for function %s, was expecting "%s".'
+                                    % (fres, func_name, func_expected))
+
+            # Database checks.info JSON check
+            for line_num, info_key, expected_val in self.info_checks:
+                infos = db.get_line_infos(line_num)
+                if not infos:
+                    ret.code = 'FAIL'
+                    ret.add_comment('No checks found on line %d for info[%r].'
+                                    % (line_num, info_key))
+                    continue
+                present_vals = [info[info_key] for info in infos if info_key in info]
+                if expected_val is False:
+                    if any(bool(v) for v in present_vals):
+                        ret.code = 'FAIL'
+                        ret.add_comment('Got info[%r]=True for line %d, was expecting False.'
+                                        % (info_key, line_num))
+                else:
+                    if not any(v == expected_val for v in present_vals):
+                        ret.code = 'FAIL'
+                        ret.add_comment('Got info[%r]=%r for line %d, was expecting %r.'
+                                        % (info_key, present_vals, line_num, expected_val))
 
             if ret.code == 'FAIL':
                 ret.comments.insert(0, 'Running %r' % cmd)

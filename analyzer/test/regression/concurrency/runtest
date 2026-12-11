@@ -135,7 +135,9 @@ if __name__ == '__main__':
 
     # test-19: libc++ std::__1::thread spawn + race in main before join
     t.add(Test('test-19-libcpp-thread.ll', 'test-19-libcpp-thread.ll',
-               'concurrency', 'unsafe'))
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerv'],
+               function_checks=[('main', 'warning'), ('_Z6workerv', 'warning')]))
 
     # test-20: std::thread termination and parity between --opt=basic and --opt=none.
     # The 'unsafe' verdict is libstdc++'s known false-positive warning inside
@@ -147,14 +149,19 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', opt_level='none'))
 
     # test-21: std::thread race under --opt=none (must terminate, match --opt=basic).
-    # The line check is the race in main: the 'unsafe' verdict alone is also
-    # given by the false positive in bits/std_thread.h noted for test-20.
+    # The line checks verify both the worker write (line 6) and the race in
+    # main (line 11): the 'unsafe' verdict alone is also given by the false
+    # positive in bits/std_thread.h noted for test-20.
     t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=basic)',
-               'concurrency', 'unsafe', opt_level='basic',
-               line_checks=[(11, 'warning')]))
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerv'],
+               opt_level='basic',
+               line_checks=[(6, 'warning'), (11, 'warning')]))
     t.add(Test('test-21-std-thread-race-opt-none.cpp', 'test-21-std-thread-race-opt-none.cpp (opt=none)',
-               'concurrency', 'unsafe', opt_level='none',
-               line_checks=[(11, 'warning')]))
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerv'],
+               opt_level='none',
+               line_checks=[(6, 'warning'), (11, 'warning')]))
 
     # test-22: write after unlocking a move-constructed unique_lock is a race
     t.add(Test('test-22-unique-lock-move-race.cpp', 'test-22-unique-lock-move-race.cpp (opt=basic)',

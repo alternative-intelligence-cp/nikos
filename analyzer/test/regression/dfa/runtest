@@ -57,11 +57,13 @@ if __name__ == '__main__':
     t.add(Test('test-4-safe.c', 'test-4-safe.c', 'dfa', 'safe'))
     t.add(Test('test-5-delete-array.cpp', 'test-5-delete-array.cpp', 'dfa', 'error'))
     t.add(Test('test-6-offset-error.c', 'test-6-offset-error.c (upstream #344)',
-               'dfa', 'error', line_checks=[(5, 'error')]))
+               'dfa', 'error', line_checks=[(5, 'error')],
+               info_checks=[(5, 'non_zero_offset', True)]))
     # test-7: freeing an inttoptr pointer is an invalid free, reported by
     # the per-location check, not as a non-zero-offset free
     t.add(Test('test-7-free-inttoptr.c', 'test-7-free-inttoptr.c',
-               'dfa', 'error'))
+               'dfa', 'error', line_checks=[(8, 'error')],
+               info_checks=[(8, 'non_zero_offset', False)]))
     # test-8: freeing the original pointer after realloc returns NULL must not
     # be reported as a definite double-free error
     t.add(Test('test-8-realloc-null-free.c',
