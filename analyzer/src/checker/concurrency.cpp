@@ -16,6 +16,7 @@
 #include <ikos/analyzer/analysis/pointer/pointer.hpp>
 #include <ikos/analyzer/checker/concurrency.hpp>
 #include <ikos/analyzer/support/cast.hpp>
+#include <ikos/analyzer/util/demangle.hpp>
 
 namespace ikos {
 namespace analyzer {
@@ -344,6 +345,240 @@ bool is_unique_lock_release(const std::string& name) {
   return false;
 }
 
+/// \brief Trim leading and trailing ASCII spaces
+std::string trim_spaces(const std::string& s) {
+  std::size_t start = 0;
+  while (start < s.size() && s[start] == ' ') {
+    ++start;
+  }
+  std::size_t end = s.size();
+  while (end > start && s[end - 1] == ' ') {
+    --end;
+  }
+  return s.substr(start, end - start);
+}
+
+/// \brief Return true if a demangled type string names `std::shared_lock<...>`
+/// or a `std::unique_lock<...>` recursively wrapping one (in `std::` or an
+/// inline namespace such as `std::__1::`)
+bool is_demangled_shared_lock_type(std::string type, unsigned depth = 0) {
+  if (depth > 8) {
+    return false;
+  }
+  type = trim_spaces(type);
+  for (const char* qual : {"const ", "volatile "}) {
+    const std::size_t qlen = std::strlen(qual);
+    while (type.compare(0, qlen, qual) == 0) {
+      type = trim_spaces(type.substr(qlen));
+    }
+  }
+  if (type.compare(0, 5, "std::") != 0) {
+    return false;
+  }
+  std::size_t pos = 5;
+  if (pos + 2 < type.size() && type[pos] == '_' && type[pos + 1] == '_') {
+    std::size_t ns_end = type.find("::", pos);
+    if (ns_end != std::string::npos) {
+      pos = ns_end + 2;
+    }
+  }
+  bool is_shared = false;
+  if (type.compare(pos, 11, "shared_lock") == 0) {
+    is_shared = true;
+    pos += 11;
+  } else if (type.compare(pos, 11, "unique_lock") == 0) {
+    is_shared = false;
+    pos += 11;
+  } else {
+    return false;
+  }
+  while (pos < type.size()) {
+    if (type[pos] == ' ') {
+      ++pos;
+    } else if (type[pos] == '[') {
+      int bdepth = 0;
+      while (pos < type.size()) {
+        if (type[pos] == '[') {
+          ++bdepth;
+        } else if (type[pos] == ']') {
+          --bdepth;
+          if (bdepth == 0) {
+            ++pos;
+            break;
+          }
+        }
+        ++pos;
+      }
+    } else {
+      break;
+    }
+  }
+  if (pos >= type.size() || type[pos] != '<') {
+    return false;
+  }
+  std::size_t open = pos;
+  int angle_depth = 0;
+  int paren_depth = 0;
+  int bracket_depth = 0;
+  std::size_t close = std::string::npos;
+  for (std::size_t i = open; i < type.size(); ++i) {
+    char c = type[i];
+    if (c == '[') {
+      ++bracket_depth;
+    } else if (c == ']' && bracket_depth > 0) {
+      --bracket_depth;
+    } else if (bracket_depth == 0) {
+      if (c == '(') {
+        ++paren_depth;
+      } else if (c == ')' && paren_depth > 0) {
+        --paren_depth;
+      } else if (paren_depth == 0) {
+        if (c == '<') {
+          ++angle_depth;
+        } else if (c == '>') {
+          --angle_depth;
+          if (angle_depth == 0) {
+            close = i;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (close == std::string::npos) {
+    return false;
+  }
+  std::string tail = trim_spaces(type.substr(close + 1));
+  while (!tail.empty()) {
+    if (tail.compare(0, 5, "const") == 0 &&
+        (tail.size() == 5 || tail[5] == ' ')) {
+      tail = trim_spaces(tail.substr(5));
+    } else if (tail.compare(0, 8, "volatile") == 0 &&
+               (tail.size() == 8 || tail[8] == ' ')) {
+      tail = trim_spaces(tail.substr(8));
+    } else {
+      return false;
+    }
+  }
+  if (is_shared) {
+    return true;
+  }
+  std::string inner = trim_spaces(type.substr(open + 1, close - open - 1));
+  return is_demangled_shared_lock_type(std::move(inner), depth + 1);
+}
+
+/// \brief Extract the top-level template argument strings of the outer guard
+/// class or `std::swap<...>` from a demangled symbol name
+bool extract_outer_template_args(const std::string& demangled,
+                                 std::vector< std::string >& args) {
+  args.clear();
+  std::size_t open = std::string::npos;
+  int paren_depth = 0;
+  int bracket_depth = 0;
+  for (std::size_t i = 0; i < demangled.size(); ++i) {
+    char c = demangled[i];
+    if (c == '[') {
+      ++bracket_depth;
+    } else if (c == ']' && bracket_depth > 0) {
+      --bracket_depth;
+    } else if (bracket_depth == 0) {
+      if (c == '<') {
+        open = i;
+        break;
+      } else if (c == '(') {
+        return false;
+      }
+    }
+  }
+  if (open == std::string::npos) {
+    return false;
+  }
+  int angle_depth = 0;
+  paren_depth = 0;
+  bracket_depth = 0;
+  std::size_t arg_start = open + 1;
+  for (std::size_t i = open; i < demangled.size(); ++i) {
+    char c = demangled[i];
+    if (c == '[') {
+      ++bracket_depth;
+    } else if (c == ']' && bracket_depth > 0) {
+      --bracket_depth;
+    } else if (bracket_depth == 0) {
+      if (c == '(') {
+        ++paren_depth;
+      } else if (c == ')' && paren_depth > 0) {
+        --paren_depth;
+      } else if (paren_depth == 0) {
+        if (c == '<') {
+          ++angle_depth;
+        } else if (c == '>') {
+          --angle_depth;
+          if (angle_depth == 0) {
+            std::string piece =
+                trim_spaces(demangled.substr(arg_start, i - arg_start));
+            if (!piece.empty()) {
+              args.push_back(std::move(piece));
+            }
+            return true;
+          }
+        } else if (c == ',' && angle_depth == 1) {
+          args.push_back(
+              trim_spaces(demangled.substr(arg_start, i - arg_start)));
+          arg_start = i + 1;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/// \brief Populate `is_shared_lock` with one entry per template argument of a
+/// guard or `std::swap(unique_lock&)` symbol `name`, indicating whether that
+/// argument is `std::shared_lock<...>`. Returns true if decoded.
+bool guard_shared_lock_args(const std::string& name,
+                            std::vector< bool >& is_shared_lock) {
+  is_shared_lock.clear();
+  std::string demangled = demangle(name);
+  std::vector< std::string > targs;
+  if (demangled != name && extract_outer_template_args(demangled, targs)) {
+    is_shared_lock.reserve(targs.size());
+    for (const std::string& targ : targs) {
+      is_shared_lock.push_back(is_demangled_shared_lock_type(targ));
+    }
+    return true;
+  }
+  // Fallback if demangling fails on a synthetic symbol
+  std::size_t ipos = name.find('I');
+  if (ipos != std::string::npos) {
+    std::size_t pos = ipos + 1;
+    if (pos < name.size() && name[pos] == 'J') {
+      ++pos;
+    }
+    for (const char* p : {"St11shared_lockI",
+                          "NS_11shared_lockI",
+                          "NSt3__111shared_lockI"}) {
+      if (name.compare(pos, std::strlen(p), p) == 0) {
+        is_shared_lock.push_back(true);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// \brief Return true if every template argument of a guard (or `unique_lock`
+/// `std::swap`) symbol `name` is `std::shared_lock<...>` (or the parameter pack
+/// is empty, e.g. `std::scoped_lock<>`), so it acquires no exclusive lock
+bool is_non_exclusive_guard_symbol(const std::string& name) {
+  std::vector< bool > is_shared;
+  if (!guard_shared_lock_args(name, is_shared)) {
+    return false;
+  }
+  return std::all_of(is_shared.begin(), is_shared.end(), [](bool b) {
+    return b;
+  });
+}
+
 } // end anonymous namespace
 
 void ConcurrencyChecker::State::join_with(const State& other) {
@@ -453,6 +688,12 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      // A guard wrapping only std::shared_lock (or an empty std::scoped_lock<>)
+      // acquires only reader locks (or none) and must never enter the exclusive
+      // lockset or suppress write race warnings.
+      return Operation::None;
+    }
     // Move constructor of std::unique_lock: transfer ownership from
     // argument(1) to argument(0).
     if (is_unique_lock_move(name, false)) {
@@ -466,13 +707,29 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     // argument(0) is the guard `this`. Only std::scoped_lock takes multiple
     // mutex arguments; std::lock_guard and std::unique_lock take at most one
     // mutex at argument(1) (argument(2) may be a non-mutex pointer such as
-    // const std::chrono::duration& or time_point&).
+    // const std::chrono::duration& or time_point&). Skip any std::shared_lock
+    // arguments in a mixed std::scoped_lock so reader locks never enter the
+    // exclusive lockset.
     guard = call->argument(0);
     if (name.find("11scoped_lockI") != std::string::npos) {
+      std::vector< ar::Value* > ptr_args;
       for (unsigned i = 1; i < call->num_arguments(); ++i) {
         ar::Value* arg = call->argument(i);
         if (arg->type()->is_pointer()) {
-          mutexes.push_back(arg);
+          ptr_args.push_back(arg);
+        }
+      }
+      std::vector< bool > is_shared;
+      bool decoded = guard_shared_lock_args(name, is_shared);
+      std::size_t offset =
+          (decoded && name.find("12adopt_lock_t") != std::string::npos &&
+           ptr_args.size() == is_shared.size() + 1)
+              ? 1
+              : 0;
+      for (std::size_t idx = offset; idx < ptr_args.size(); ++idx) {
+        std::size_t tidx = idx - offset;
+        if (!decoded || tidx >= is_shared.size() || !is_shared[tidx]) {
+          mutexes.push_back(ptr_args[idx]);
         }
       }
     } else if (call->num_arguments() >= 2 &&
@@ -495,19 +752,31 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     return Operation::GuardLock;
   } else if (is_guard_method(name, false) ||
              is_unique_lock_method(name, false)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      return Operation::None;
+    }
     // Destructor of std::lock_guard/std::unique_lock or unique_lock::unlock():
     // argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardUnlock;
   } else if (is_unique_lock_method(name, true)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      return Operation::None;
+    }
     // std::unique_lock::lock(): argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardRelock;
   } else if (is_unique_lock_release(name)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      return Operation::None;
+    }
     // std::unique_lock::release(): disassociate the guard without unlocking.
     guard = call->argument(0);
     return Operation::GuardRelease;
   } else if (is_unique_lock_move(name, true)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      return Operation::None;
+    }
     // std::unique_lock::operator=(unique_lock&&): transfer ownership from
     // argument(1) to argument(0).
     guard = call->argument(0);
@@ -516,6 +785,9 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     }
     return Operation::GuardMoveAssign;
   } else if (is_unique_lock_swap(name)) {
+    if (is_non_exclusive_guard_symbol(name)) {
+      return Operation::None;
+    }
     // std::unique_lock::swap(unique_lock&) or std::swap(unique_lock&, ...):
     // exchange ownership between argument(0) and argument(1).
     guard = call->argument(0);

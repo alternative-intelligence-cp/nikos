@@ -29,6 +29,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   monotonically, and join `new_addr`'s lifetime with `Lifetime::deallocated()`
   whenever `old_addrs` contains `new_addr` (or is `top`). New test:
   `boa/test-77-realloc-grow-loop.c`.
+- Concurrency checker: do not add `std::shared_lock` reader-lock wrappers to the
+  exclusive lockset when wrapped inside `std::scoped_lock`, `std::lock_guard`, or
+  `std::unique_lock` (for both `libstdc++` and `libc++`, including variadic
+  `std::scoped_lock` packs and mixed exclusive/shared packs). Previously, the
+  wrapped `std::shared_lock` local entered `state.locks` and suppressed data-race
+  warnings on writes performed under a reader lock. New tests:
+  `concurrency/test-48-guard-wrapping-shared-lock-race.cpp`,
+  `concurrency/test-49-libcpp-tagged-guard-wrapping-shared-lock-race.ll`.
 
 ## [2.5.0] — 2026-12-11
 

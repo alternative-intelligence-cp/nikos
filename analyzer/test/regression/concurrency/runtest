@@ -374,4 +374,22 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', 'worker'],
                opt_level='basic', line_checks=[(7, 'warning'), (14, 'warning')]))
 
+    # test-48: std::scoped_lock and std::lock_guard wrapping std::shared_lock
+    # hold only a reader lock and must not suppress write race warnings
+    t.add(Test('test-48-guard-wrapping-shared-lock-race.cpp',
+               'test-48-guard-wrapping-shared-lock-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(11, 'warning'), (21, 'warning')]))
+    t.add(Test('test-48-guard-wrapping-shared-lock-race.cpp',
+               'test-48-guard-wrapping-shared-lock-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(11, 'warning'), (21, 'warning')]))
+
+    # test-49: libc++ ABI-tagged scoped_lock and lock_guard wrapping
+    # std::__1::shared_lock must report write races in both threads
+    t.add(Test('test-49-libcpp-tagged-guard-wrapping-shared-lock-race.ll',
+               'test-49-libcpp-tagged-guard-wrapping-shared-lock-race.ll',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               function_checks=[('_Z6workerPv', 'warning'), ('main', 'warning')]))
+
     t.run()
