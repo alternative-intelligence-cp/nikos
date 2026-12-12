@@ -37,6 +37,49 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   warnings on writes performed under a reader lock. New tests:
   `concurrency/test-48-guard-wrapping-shared-lock-race.cpp`,
   `concurrency/test-49-libcpp-tagged-guard-wrapping-shared-lock-race.ll`.
+- Documentation (`2.5.0` pointer pre-analysis note): `2.5.0` stated that emitting
+  a `top`-offset constraint in
+  `PointerConstraintsGenerator::operator()(ar::PointerShift*)` for an `undef`
+  offset term matched `NumericalExecutionEngine`. They do not compute the same
+  result: `PointerConstraintsGenerator` over-approximates the shifted pointer as
+  `base + top` (`absolute_zero + top` when `base` is `null`) so the
+  flow-insensitive points-to set retains `base`'s targets (for example for
+  `ConcurrencyChecker` before a dereference), whereas
+  `NumericalExecutionEngine::exec(ar::PointerShift*)` calls
+  `pointer_assign_undef(lhs)`, assigning an undefined pointer value whose
+  dereference triggers an uninitialized-variable check and sets normal flow to
+  `bottom`.
+- Documentation (`2.5.0` recursive-mutex note): only direct
+  `std::recursive_mutex::lock()` and `std::recursive_timed_mutex::lock()` calls
+  skip the self-deadlock check. Standard guards (`std::lock_guard`,
+  `std::unique_lock`, and `std::scoped_lock`) wrapping a recursive mutex are
+  still checked as non-recursive guard acquisitions and report a false
+  `deadlock` error when nested while that mutex is already held.
+
+### Known limitations
+
+- The value analysis also does not apply a `std::thread`'s writes to the
+  creating function when a pointer argument is passed (`std::thread t(worker, &d)`)
+  or when a member function is invoked on an object pointer
+  (`std::thread t(&W::run, &w)`), in addition to lambdas capturing by reference
+  and `std::ref` noted in `2.5.0`. Because `std::thread` packs its callable and
+  arguments into a heap state/tuple object and unknown external calls forget
+  reachable memory only one pointer level deep from their direct arguments, the
+  pointee in the caller is unchanged (`v2.4.1` and `2.5.0` behave the same).
+- In the concurrency checker, `std::lock_guard<std::recursive_mutex>` (as well
+  as `std::unique_lock` and `std::scoped_lock` on `std::recursive_mutex` or
+  `std::recursive_timed_mutex`) reports a false self-deadlock `error` when nested
+  inside an already-held lock on the same recursive mutex, and recursive lock
+  depth is not reference-counted (an inner unlock removes the mutex from the
+  lockset).
+- The concurrency checker tracks locksets and guard bindings intra-procedurally
+  per function: unlocks or guard destructions performed inside helper functions,
+  through reference parameters, or inside aggregate/container destructors do not
+  update the caller's lockset and can hide subsequent data races.
+- The concurrency checker suppresses a data-race warning whenever any lock is in
+  the accessing thread's must-lockset (`!state.locks.empty()`), without
+  comparing mutex identity across threads; holding a different or local mutex
+  suppresses warnings on that access.
 
 ## [2.5.0] — 2026-12-11
 
