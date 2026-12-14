@@ -405,16 +405,19 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                opt_level='none', line_checks=[(11, 'ok'), (32, 'warning')]))
 
-    # test-51: the same with main's write inside the reader guard (line 28):
-    # a reader lock does not protect a write
+    # test-51: main's write inside the reader guard (line 28), and worker's
+    # write under a std::shared_lock (line 10): reader locks do not protect a
+    # write, so the two writes race
     t.add(Test('test-51-reader-guard-helper-spawn-write-race.cpp',
                'test-51-reader-guard-helper-spawn-write-race.cpp (opt=basic)',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
-               opt_level='basic', line_checks=[(10, 'ok'), (28, 'warning')]))
+               opt_level='basic',
+               line_checks=[(10, 'warning'), (28, 'warning')]))
     t.add(Test('test-51-reader-guard-helper-spawn-write-race.cpp',
                'test-51-reader-guard-helper-spawn-write-race.cpp (opt=none)',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
-               opt_level='none', line_checks=[(10, 'ok'), (28, 'warning')]))
+               opt_level='none',
+               line_checks=[(10, 'warning'), (28, 'warning')]))
 
     # test-52: libc++ ABI-tagged twin of test-50
     t.add(Test('test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll',
@@ -433,12 +436,14 @@ if __name__ == '__main__':
                'test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll (opt=basic)',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                opt_level='basic',
-               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+               function_checks=[('_Z6workerPv', 'warning'),
+                                ('main', 'warning')]))
     t.add(Test('test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll',
                'test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll (opt=none)',
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                opt_level='none',
-               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+               function_checks=[('_Z6workerPv', 'warning'),
+                                ('main', 'warning')]))
 
     # test-54: a guard destructor whose symbol cannot be decoded still
     # releases the guard's mutex: the write after it in main is unprotected.

@@ -54,9 +54,10 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   only when the function uses mutexes: with the thread created by a helper
   function, an unprotected write in a `main` whose only locking was such a
   guard was no longer reported, although `2.5.0` reports it (as does `2.4.1`
-  with `libstdc++`). This fault was never released. The write made under such
-  a guard in the same situation, which `2.5.0` missed, is now reported too.
-  New tests:
+  with `libstdc++`). This fault was never released. A write made under such
+  a guard in the same situation, racing with a write that another thread makes
+  under a reader lock too, is now reported: `2.5.0` took the guard for an
+  exclusive lock and missed it. New tests:
   `concurrency/test-50-reader-guard-helper-spawn-race.cpp`,
   `concurrency/test-51-reader-guard-helper-spawn-write-race.cpp`,
   `concurrency/test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll`,

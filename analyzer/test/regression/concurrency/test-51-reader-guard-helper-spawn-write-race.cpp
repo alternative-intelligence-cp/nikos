@@ -6,7 +6,7 @@ std::shared_mutex sm;
 int counter = 0;
 
 void* worker(void*) {
-  std::unique_lock< std::shared_mutex > w(sm);
+  std::shared_lock< std::shared_mutex > w(sm);
   counter++;
   return nullptr;
 }
