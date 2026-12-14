@@ -29,6 +29,13 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   monotonically, and join `new_addr`'s lifetime with `Lifetime::deallocated()`
   whenever `old_addrs` contains `new_addr` (or is `top`). New test:
   `boa/test-77-realloc-grow-loop.c`.
+  What users see: the checks that `2.5.0` lost in and after a `realloc` grow
+  loop are back. Among them, an access through the reallocated pointer inside
+  the loop is again reported as a possible use after free (a `warning` of the
+  `uaf` analysis), as in `2.4.1`. On a correct grow loop this is a false alarm:
+  one allocation site stands for the block just returned and for the blocks of
+  earlier iterations, which are freed. The same access after the loop was
+  reported by `2.4.1` and `2.5.0` too.
 - Concurrency checker: do not add `std::shared_lock` reader-lock wrappers to the
   exclusive lockset when wrapped inside `std::scoped_lock`, `std::lock_guard`, or
   `std::unique_lock` (for both `libstdc++` and `libc++`, including variadic
@@ -37,6 +44,60 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   warnings on writes performed under a reader lock. New tests:
   `concurrency/test-48-guard-wrapping-shared-lock-race.cpp`,
   `concurrency/test-49-libcpp-tagged-guard-wrapping-shared-lock-race.ll`.
+  Only `std::shared_lock` itself is recognised as a reader lock, see Known
+  limitations.
+- Concurrency checker: a guard that wraps only `std::shared_lock` objects still
+  counts as a use of mutexes by its function (new `Operation::ReaderGuard`,
+  which never changes the lockset). The first version of the change above
+  ignored such a guard entirely. In `main`, where the number of running threads
+  is known to be 0 unless `main` itself creates a thread, a write is checked
+  only when the function uses mutexes: with the thread created by a helper
+  function, an unprotected write in a `main` whose only locking was such a
+  guard was no longer reported, although `2.5.0` reports it (as does `2.4.1`
+  with `libstdc++`). This fault was never released. The write made under such
+  a guard in the same situation, which `2.5.0` missed, is now reported too.
+  New tests:
+  `concurrency/test-50-reader-guard-helper-spawn-race.cpp`,
+  `concurrency/test-51-reader-guard-helper-spawn-write-race.cpp`,
+  `concurrency/test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll`,
+  `concurrency/test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll`.
+- Concurrency checker: the operations that release a mutex or move a guard
+  binding (a guard's destructor, `unlock()`, `release()`, move construction,
+  move assignment and swap) are never ignored, whatever the guard wraps, and a
+  guard constructor or `lock()` adds a mutex to the lockset only when the
+  guard's template arguments can be decoded and are not all `std::shared_lock`.
+  The guard's template arguments are decoded whole from the demangled symbol or
+  not at all: the fallback that read only the first template argument of a
+  symbol that could not be demangled is removed. With that fallback, the
+  destructor of a mixed `std::scoped_lock<std::shared_lock<...>, std::mutex>`
+  could be ignored while its constructor was not, leaving the `std::mutex` in
+  the lockset for the rest of the function.
+  A guard that cannot be decoded (new `Operation::GuardUnknown`) counts as a
+  use of mutexes, adds no mutex to the lockset, and removes from the lockset
+  every object its constructor is given: it may adopt a mutex that is already
+  held, and its destructor then releases that mutex.
+  What users see: a guard whose symbol the host demangler cannot decode no
+  longer suppresses data-race warnings (it counted as an exclusive lock before),
+  and no deadlock check is made on it. New tests:
+  `concurrency/test-54-libcpp-tagged-undecodable-guard-dtor-race.ll`,
+  `concurrency/test-55-libcpp-tagged-undecodable-guard-ctor-race.ll`,
+  `concurrency/test-56-libcpp-tagged-undecodable-guard-adopt-race.ll`.
+- Concurrency checker, tests only: mixed `std::scoped_lock` packs in both
+  orders (the `std::mutex` is still locked), `std::unique_lock` wrapping a
+  `std::shared_lock`, and exclusive `std::lock_guard`/`std::unique_lock` on a
+  `std::shared_mutex` as controls. New tests:
+  `concurrency/test-57-scoped-lock-mixed-exclusive-shared.cpp`,
+  `concurrency/test-58-unique-lock-wrapping-shared-lock-race.cpp`,
+  `concurrency/test-59-shared-mutex-exclusive-guards.cpp`,
+  `concurrency/test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll`.
+- Analysis engine: `exec_realloc` no longer calls `PointsToSet::size()` on a
+  `top` points-to set (a pointer returned by an unknown function, or loaded
+  from memory the analysis knows nothing about). A build with assertions
+  aborted there (`points_to_set.hpp`, ``Assertion `this->_kind == SetKind'
+  failed``); release builds are unchanged. `2.5.0` made the same call only for
+  a pointer known to be non-null; the `realloc` change above made it for every
+  pointer that may be non-null. New test:
+  `boa/test-78-realloc-unknown-pointer.c`.
 - Documentation (`2.5.0` pointer pre-analysis note): `2.5.0` stated that emitting
   a `top`-offset constraint in
   `PointerConstraintsGenerator::operator()(ar::PointerShift*)` for an `undef`
@@ -58,6 +119,13 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
 
 ### Known limitations
 
+- The concurrency checker recognises a reader lock only as `std::shared_lock`
+  itself (of `libstdc++` or `libc++`), directly or nested in `std::unique_lock`.
+  A guard over any other reader-lock type is still taken for an exclusive lock
+  and hides a write race under it: a user-defined type whose `lock()` calls
+  `lock_shared()`, a class derived from `std::shared_lock`, and
+  `boost::shared_lock` are examples. Such a type cannot be told apart from an
+  exclusive lock by its name.
 - The value analysis also does not apply a `std::thread`'s writes to the
   creating function when a pointer argument is passed (`std::thread t(worker, &d)`)
   or when a member function is invoked on an object pointer
