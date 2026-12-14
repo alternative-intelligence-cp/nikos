@@ -43,11 +43,20 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   pointer is analysed again, and its alarms are reported; expect more checks
   and more warnings on code that uses external functions. An access through
   such a pointer is reported as an access to unknown memory (a `warning`), as
-  in inter mode. Where `2.5.x` reported a definite invalid pointer dereference
-  (an `error`) in intra mode on a pointer read from a global that nothing
-  assigns, it now reports warnings on that statement: intra mode does not
-  assume that no other code sets the global. Inter mode reports the error as
-  before. Warnings that intra mode derived from an incomplete set of targets
+  in inter mode.
+  Intra mode no longer reports an invalid pointer dereference `error` for a
+  pointer with no known target: it reports an access to unknown memory, a
+  `warning`. "No target found" proves an invalid pointer only if the pointer
+  analysis sees every assignment, and intra mode does not assume that no
+  other code sets a global. Some of the errors of `2.5.x` were false (a
+  valid dereference after `realloc`, a read of `stdin`) and some were true
+  faults, which are warnings now in intra mode: the dereference of a null
+  pointer held in a global (`null/test-6-unsafe.c`, `null/test-7-unsafe.c`,
+  `null/test-8-unsafe.c`, `null/test-9-unsafe.c`), a structure copied through
+  such a pointer, a read through a null entry of a global table of pointers,
+  and a call through a null global function pointer. Inter mode still reports
+  each of them as an `error`.
+  Warnings that intra mode derived from an incomplete set of targets
   (a use after free or after return, a buffer overflow on one of the targets
   found) are replaced by the unknown memory access warning on the same
   statement. Inter mode without the `concurrency` analysis does not use the
