@@ -94,6 +94,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   not itself remembered as holding what it locks, so a second lock of the same
   object after it is not reported. New test:
   `concurrency/test-61-libcpp-tagged-undecodable-guard-deadlock.ll`.
+- Concurrency checker: the constructor of a guard that wraps only
+  `std::shared_lock` objects erases the binding an earlier guard left at its
+  location, as the constructors of the other guards do. Without it, the reader
+  guard's destructor released the mutex of the earlier guard. New test:
+  `concurrency/test-62-libcpp-tagged-reader-guard-reused-location.ll`.
 - Concurrency checker, tests only: mixed `std::scoped_lock` packs in both
   orders (the `std::mutex` is still locked), `std::unique_lock` wrapping a
   `std::shared_lock`, and exclusive `std::lock_guard`/`std::unique_lock` on a

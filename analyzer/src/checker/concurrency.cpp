@@ -714,6 +714,9 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
       // the function must stay in `_uses_mutexes`, otherwise its unprotected
       // writes are taken for sequential accesses when its thread count is 0
       // (e.g. a thread spawned by a helper function).
+      // The constructed guard is bound to no mutex: `guard` is set so that
+      // the binding an earlier guard left at its location is erased.
+      guard = call->argument(0);
       return Operation::ReaderGuard;
     }
     // Constructor of std::lock_guard, std::unique_lock, or std::scoped_lock:
@@ -1218,7 +1221,16 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           }
         } break;
         case Operation::ReaderGuard: {
-          // Reader locks never enter the exclusive must-lockset
+          // Reader locks never enter the exclusive must-lockset. A constructed
+          // reader guard (`guard` is set) is bound to no mutex: erase the
+          // binding an earlier guard may have left at its location, as the
+          // constructors of the other guards do.
+          if (guard != nullptr) {
+            auto gpts = this->points_to(guard);
+            if (gpts && gpts->size() == 1) {
+              current.guard_mutexes.erase(*gpts->begin());
+            }
+          }
         } break;
         case Operation::None: {
         } break;

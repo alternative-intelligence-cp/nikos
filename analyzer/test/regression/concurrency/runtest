@@ -565,4 +565,16 @@ if __name__ == '__main__':
                                 ('_Z6nestedPv', 'warning'),
                                 ('_Z7controlPv', 'ok')]))
 
+    # test-62: a reader guard constructed where an exclusive guard was
+    # constructed before does not keep that guard's binding: its destructor
+    # does not release the mutex that is still held
+    t.add(Test('test-62-libcpp-tagged-reader-guard-reused-location.ll',
+               'test-62-libcpp-tagged-reader-guard-reused-location.ll (opt=basic)',
+               'concurrency', 'safe', entry_points=['main'],
+               opt_level='basic', function_checks=[('main', 'ok')]))
+    t.add(Test('test-62-libcpp-tagged-reader-guard-reused-location.ll',
+               'test-62-libcpp-tagged-reader-guard-reused-location.ll (opt=none)',
+               'concurrency', 'safe', entry_points=['main'],
+               opt_level='none', function_checks=[('main', 'ok')]))
+
     t.run()
