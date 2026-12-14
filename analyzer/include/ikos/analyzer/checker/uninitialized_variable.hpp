@@ -74,6 +74,15 @@ private:
                          const value::AbstractDomain& inv,
                          CallContext* call_context);
 
+  /// \brief Check an operand of a bitwise "and" or "or" with a constant,
+  /// and save the result if the operand is not proven initialized
+  ///
+  /// The result is a warning at most.
+  void check_masked(ar::Statement* stmt,
+                    ar::Value* operand,
+                    const value::AbstractDomain& inv,
+                    CallContext* call_context);
+
   /// \brief Check an operand and return a result
   boost::optional< Result > check_initialized(ar::Value* operand,
                                               const value::AbstractDomain& inv);

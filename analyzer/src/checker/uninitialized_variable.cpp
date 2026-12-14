@@ -41,6 +41,8 @@
  *
  ******************************************************************************/
 
+#include <unordered_map>
+
 #include <ikos/analyzer/checker/uninitialized_variable.hpp>
 #include <ikos/analyzer/support/cast.hpp>
 
@@ -58,6 +60,93 @@ const char* UninitializedVariableChecker::description() const {
   return "Uninitialized variable checker";
 }
 
+namespace {
+
+/// \brief Return true if the operator is a bitwise "and" or "or"
+bool is_and_or(ar::BinaryOperation::Operator op) {
+  return op == ar::BinaryOperation::Operator::UAnd ||
+         op == ar::BinaryOperation::Operator::UOr ||
+         op == ar::BinaryOperation::Operator::SAnd ||
+         op == ar::BinaryOperation::Operator::SOr;
+}
+
+/// \brief Return true if the given "and" or "or" with a constant is part of
+/// the update of a bit-field
+///
+/// A compiler writes a bit-field by reading its storage unit, masking it,
+/// setting the new bits and writing the unit back: within a basic block,
+///
+///   v = load p; r = v & c; ...; store p, f(r)
+///
+/// where f only applies "and" and "or". The unit may be uninitialized when
+/// it is read: this is not a use of an uninitialized value.
+bool is_bit_field_update(ar::BinaryOperation* inst) {
+  ar::BasicBlock* bb = inst->parent();
+  auto it = bb->begin();
+  auto et = bb->end();
+
+  // The frontend inserts bitcasts to change the sign of an integer or the
+  // type a pointer points to: look through them
+  std::unordered_map< ar::Value*, ar::Value* > casts;
+  auto without_casts = [&casts](ar::Value* value) {
+    for (auto c = casts.find(value); c != casts.end(); c = casts.find(value)) {
+      value = c->second;
+    }
+    return value;
+  };
+  auto add_cast = [&casts](ar::Statement* stmt) {
+    if (auto unary = dyn_cast< ar::UnaryOperation >(stmt)) {
+      if (unary->op() == ar::UnaryOperation::Bitcast) {
+        casts[unary->result()] = unary->operand();
+      }
+    }
+  };
+
+  // Find the load that defines the masked operand
+  std::unordered_map< ar::Value*, ar::Value* > loads; // result -> pointer
+  for (; it != et && *it != inst; ++it) {
+    add_cast(*it);
+    if (auto load = dyn_cast< ar::Load >(*it)) {
+      loads[load->result()] = without_casts(load->operand());
+    }
+  }
+  if (it == et) {
+    return false;
+  }
+  ar::Value* masked =
+      inst->left()->is_integer_constant() ? inst->right() : inst->left();
+  auto loaded = loads.find(without_casts(masked));
+  if (loaded == loads.end()) {
+    return false;
+  }
+  ar::Value* pointer = loaded->second;
+
+  // Follow the result up to a store at the same pointer
+  ar::Value* current = inst->result();
+  for (++it; it != et; ++it) {
+    add_cast(*it);
+    if (auto unary = dyn_cast< ar::UnaryOperation >(*it)) {
+      if (unary->op() == ar::UnaryOperation::Bitcast &&
+          unary->operand() == current) {
+        current = unary->result();
+      }
+    } else if (auto bin = dyn_cast< ar::BinaryOperation >(*it)) {
+      if (is_and_or(bin->op()) &&
+          (bin->left() == current || bin->right() == current)) {
+        current = bin->result();
+      }
+    } else if (auto store = dyn_cast< ar::Store >(*it)) {
+      if (without_casts(store->pointer()) == pointer &&
+          store->value() == current) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+} // end anonymous namespace
+
 void UninitializedVariableChecker::check(ar::Statement* stmt,
                                          const value::AbstractDomain& inv,
                                          CallContext* call_context) {
@@ -73,24 +162,24 @@ void UninitializedVariableChecker::check(ar::Statement* stmt,
     return;
   }
 
-  // Exempt "And" and "Or" if one operand is constant.
-  if (ar::BinaryOperation* inst = dyn_cast< ar::BinaryOperation >(stmt)) {
-    auto op = inst->op();
-    switch (op) {
-      case ar::BinaryOperation::Operator::UAnd:
-      case ar::BinaryOperation::Operator::UOr:
-      case ar::BinaryOperation::Operator::SAnd:
-      case ar::BinaryOperation::Operator::SOr: {
-        auto left = inst->left();
-        auto right = inst->right();
-        if (left->is_integer_constant() || right->is_integer_constant()) {
-          return;
-        }
-        break;
+  // "And" and "Or" with a constant operand
+  if (auto inst = dyn_cast< ar::BinaryOperation >(stmt)) {
+    if (is_and_or(inst->op()) && (inst->left()->is_integer_constant() ||
+                                  inst->right()->is_integer_constant())) {
+      if (is_bit_field_update(inst)) {
+        // The update of a bit-field reads its storage unit, which may be
+        // uninitialized
+        return;
       }
-      default: {
-        break;
-      }
+
+      // The analysis goes on after the statement (see
+      // NumericalExecutionEngine::exec(ar::BinaryOperation*) and
+      // core::scalar::CompositeDomain::int_apply): some bits of the result
+      // may be defined, and compilers mask uninitialized values on purpose.
+      // An operand that is not proven initialized is thus a warning.
+      this->check_masked(stmt, inst->left(), inv, call_context);
+      this->check_masked(stmt, inst->right(), inv, call_context);
+      return;
     }
   }
 
@@ -122,6 +211,25 @@ void UninitializedVariableChecker::check_initialized(
                          call_context,
                          std::array< ar::Value*, 1 >{{operand}});
   }
+}
+
+void UninitializedVariableChecker::check_masked(
+    ar::Statement* stmt,
+    ar::Value* operand,
+    const value::AbstractDomain& inv,
+    CallContext* call_context) {
+  auto result = this->check_initialized(operand, inv);
+  if (!result || *result == Result::Ok) {
+    return;
+  }
+  this->display_initialized_check(Result::Warning, stmt, operand);
+  this->display_invariant(Result::Warning, stmt, inv);
+  this->_checks.insert(CheckKind::UninitializedVariable,
+                       CheckerName::UninitializedVariable,
+                       Result::Warning,
+                       stmt,
+                       call_context,
+                       std::array< ar::Value*, 1 >{{operand}});
 }
 
 boost::optional< Result > UninitializedVariableChecker::check_initialized(

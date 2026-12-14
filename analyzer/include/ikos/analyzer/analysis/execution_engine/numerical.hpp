@@ -1210,10 +1210,43 @@ private:
     }
   }
 
+private:
+  /// \brief Return true if the statement is a bitwise "and" or "or" of an
+  /// undefined value with an integer constant
+  static bool is_mask_of_undefined(ar::BinaryOperation* s) {
+    switch (s->op()) {
+      case ar::BinaryOperation::UAnd:
+      case ar::BinaryOperation::SAnd:
+      case ar::BinaryOperation::UOr:
+      case ar::BinaryOperation::SOr:
+        break;
+      default:
+        return false;
+    }
+    if (s->result()->type()->is_vector()) {
+      return false;
+    }
+    return (s->left()->is_undefined_constant() &&
+            s->right()->is_integer_constant()) ||
+           (s->left()->is_integer_constant() &&
+            s->right()->is_undefined_constant());
+  }
+
 public:
   /// \brief Execute a BinaryOperation statement
   void exec(ar::BinaryOperation* s) override {
     if (s->has_undefined_constant_operand()) {
+      if (is_mask_of_undefined(s)) {
+        // A bitwise "and" or "or" of an undefined value with a constant.
+        // Like the same operation on an uninitialized variable (see
+        // core::scalar::CompositeDomain::int_apply), it does not stop the
+        // analysis: the uninitialized variable checker reports it, and the
+        // result is unknown.
+        const ScalarLit& lhs = this->_lit_factory.get_scalar(s->result());
+        ikos_assert_msg(lhs.is_var(), "left hand side is not a variable");
+        this->_inv.normal().scalar_assign_nondet(lhs.var());
+        return;
+      }
       this->_inv.set_normal_flow_to_bottom();
       return;
     }

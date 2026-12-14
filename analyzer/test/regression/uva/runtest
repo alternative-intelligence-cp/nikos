@@ -94,4 +94,16 @@ if __name__ == '__main__':
     t.add(Test('test-38-safe.cpp', 'test-38-safe.cpp', 'uva', 'safe'))
     t.add(Test('test-39-error.cpp', 'test-39-error.cpp', 'uva', 'error'))
     t.add(Test('test-40-warning.c', 'test-40-warning.c', 'uva', 'unsafe'))
+    # An uninitialized value masked with a constant ("and", "or") is a
+    # warning, and the code after it is analyzed
+    t.add(Test('test-41-mask-warning.c', 'test-41-mask-warning.c', ['uva', 'boa'], 'error',
+               line_checks=[(7, 'warning'), (8, 'error')]))
+    t.add(Test('test-42-mask-warning.ll', 'test-42-mask-warning.ll', ['uva', 'boa'], 'unsafe',
+               function_checks=[('main', 'warning')]))
+    # The update of a bit-field is not reported; the read of a bit-field
+    # from uninitialized memory is
+    t.add(Test('test-43-bit-field-safe.c', 'test-43-bit-field-safe.c', 'uva', 'safe'))
+    t.add(Test('test-43-bit-field-safe.c', 'test-43-bit-field-safe.c (opt_level=none)', 'uva', 'safe', opt_level='none'))
+    t.add(Test('test-44-bit-field-warning.c', 'test-44-bit-field-warning.c', 'uva', 'unsafe',
+               line_checks=[(10, 'warning')]))
     t.run()

@@ -69,12 +69,53 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   is a `warning` (a possible deadlock), not an `error`. New test:
   `concurrency/test-66-race-partly-unknown-pointer.c`.
 
+- Uninitialized variable checker and analysis engine: a bitwise `and` or `or`
+  of an uninitialized value with a constant is reported, and no longer stops
+  the analysis without a word. The checker did not check these operations at
+  all, because a compiler masks the uninitialized storage unit of a bit-field
+  when it writes the bit-field. The engine, however, stopped at an `and` or
+  `or` of the undefined value that `ikos-pp` puts in place of the read of an
+  uninitialized local: there was no alarm, and the rest of the function was
+  unreachable, so that nothing after it was checked either. This dates from
+  the import of IKOS. The engine now goes on, with an unknown result. The
+  checker reports a `warning` when an operand of such an operation is
+  undefined or not proven initialized, except in the update of a bit-field,
+  which it recognises by its form: within a basic block, the storage unit is
+  loaded, masked, and stored back at the same address. It is a warning and not
+  an error because the analysis goes on and some bits of the result may be
+  defined. New tests: `uva/test-41-mask-warning.c`,
+  `uva/test-42-mask-warning.ll`, `uva/test-43-bit-field-safe.c`,
+  `uva/test-44-bit-field-warning.c`.
+  What users see: `int x; int y = x & 1;` gives an uninitialized variable
+  warning on the mask, and the code after it is checked. A bit-field read from
+  a structure that was never written is reported when the read is a mask of
+  the storage unit. Writing the bit-fields of an uninitialized structure is
+  not reported, as before.
+
 ### Known limitations
 
 - Pointer analysis: a store through a pointer that may be unknown changes no
   known memory location; a pointer stored as an integer and read back as a
   pointer has no constraint. The concurrency checker does not check an access
   through a pointer with no known target.
+- Uninitialized values: the read of a bit-field that was never written is not
+  reported if another bit-field of the same storage unit was written (the unit
+  is one value for the analysis). `x |= c` and `x &= c` on an uninitialized
+  variable kept in memory have the form of a bit-field update and are not
+  reported. A value that is uninitialized on some paths only may be replaced
+  by its initialized value by `ikos-pp` before the analysis, and is then not
+  reported.
+- Known and not fixed in this release, each of which can hide a fault:
+  - with several entry points, each one is analyzed with every global
+    variable at its initial value;
+  - an uninitialized read at an offset that is not a constant is not
+    reported;
+  - in inter mode, the body of a recursive function is analyzed for its first
+    activation only;
+  - a call that is ill-typed or that cannot be resolved makes the rest of the
+    path unreachable without an alarm;
+  - `ikos-pp` deletes a faulting instruction whose result is not used, before
+    the analysis.
 
 ## [2.5.1] — 2026-12-14
 
