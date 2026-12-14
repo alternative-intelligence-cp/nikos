@@ -10,8 +10,9 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
 
 ### Fixed
 
-- Pointer analysis and analysis engine (`--proc=intra`, and any run with the
-  `concurrency` analysis): a pointer for which the pointer analysis found no
+- Pointer analysis and analysis engine (`--proc=intra`, and inter mode with
+  the `concurrency` analysis; see "Scope" below for what each one uses): a
+  pointer for which the pointer analysis found no
   target is unknown, not a pointer to nothing. Since `2.5.0`, the engine refined
   such a pointer to an empty points-to set at its first access or null check.
   The rest of the path was then unreachable: nothing in it was checked and
@@ -63,8 +64,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   pointer has no known target: a buffer overflow or a use after free warning
   becomes an unknown memory access warning, and a pointer overflow or an
   unknown function pointer call warning may come with it. The location keeps
-  an alarm. Inter mode without the `concurrency` analysis does not use the
-  pointer analysis and is unchanged.
+  an alarm.
+  Scope: the pointer analysis runs in intra mode, and in inter mode only with
+  the `concurrency` analysis; it never runs with `--no-pointer`. The engine
+  refines pointers with its result in intra mode. In inter mode with
+  `concurrency` it does so only while it analyzes the initializers of global
+  variables: the bodies of functions are analyzed without the pointer
+  analysis, whose result the concurrency checker uses. Inter mode without the
+  `concurrency` analysis does not run the pointer analysis and is unchanged.
 - Concurrency checker: the data race check and the deadlock check use the
   targets the pointer analysis found for a pointer that may also hold an
   unknown value, so that an access to a shared object through such a pointer is
@@ -87,7 +94,9 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   which it recognises by its form: within a basic block, the storage unit is
   loaded, masked, and stored back at the same address. It is a warning and not
   an error because the analysis goes on and some bits of the result may be
-  defined. New tests: `uva/test-41-mask-warning.c`,
+  defined. A mask whose result does not depend on the value, such as `x & 0`
+  or `x | -1`, is reported too: the checker does not look at the constant.
+  New tests: `uva/test-41-mask-warning.c`,
   `uva/test-42-mask-warning.ll`, `uva/test-43-bit-field-safe.c`,
   `uva/test-44-bit-field-warning.c`.
   What users see: `int x; int y = x & 1;` gives an uninitialized variable
@@ -120,6 +129,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   known memory location; a pointer stored as an integer and read back as a
   pointer has no constraint. The concurrency checker does not check an access
   through a pointer with no known target.
+  The first of these can hide a fault. If `get_slot()` is an external function
+  that returns the address of a global pointer `gp`, the store
+  `*get_slot() = small;` does not change what the analysis knows of `gp`: a
+  later `gp[12]` is checked against the buffer `gp` held before, and an
+  overflow of `small` is not reported.
 - Uninitialized values: the read of a bit-field that was never written is not
   reported if another bit-field of the same storage unit was written (the unit
   is one value for the analysis). `x |= c` and `x &= c` on an uninitialized

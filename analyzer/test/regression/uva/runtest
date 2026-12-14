@@ -98,6 +98,10 @@ if __name__ == '__main__':
     # warning, and the code after it is analyzed
     t.add(Test('test-41-mask-warning.c', 'test-41-mask-warning.c', ['uva', 'boa'], 'error',
                line_checks=[(7, 'warning'), (8, 'error')]))
+    # test-42 runs twice: with the uva analysis alone, so that only the warning
+    # on the mask can give the verdict, and with boa for the store after it
+    t.add(Test('test-42-mask-warning.ll', 'test-42-mask-warning.ll (uva alone)', 'uva', 'unsafe',
+               function_checks=[('main', 'warning')]))
     t.add(Test('test-42-mask-warning.ll', 'test-42-mask-warning.ll', ['uva', 'boa'], 'unsafe',
                function_checks=[('main', 'warning')]))
     # The update of a bit-field is not reported; the read of a bit-field
