@@ -101,12 +101,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   `concurrency/test-62-libcpp-tagged-reader-guard-reused-location.ll`.
 - Concurrency checker, tests only: mixed `std::scoped_lock` packs in both
   orders (the `std::mutex` is still locked), `std::unique_lock` wrapping a
-  `std::shared_lock`, and exclusive `std::lock_guard`/`std::unique_lock` on a
-  `std::shared_mutex` as controls. New tests:
+  `std::shared_lock`, move construction, move assignment, swap and `release()`
+  on such a `std::unique_lock`, and exclusive `std::lock_guard`/
+  `std::unique_lock` on a `std::shared_mutex` as controls. New tests:
   `concurrency/test-57-scoped-lock-mixed-exclusive-shared.cpp`,
   `concurrency/test-58-unique-lock-wrapping-shared-lock-race.cpp`,
   `concurrency/test-59-shared-mutex-exclusive-guards.cpp`,
-  `concurrency/test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll`.
+  `concurrency/test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll`,
+  `concurrency/test-63-unique-lock-reader-guard-move-swap-release.cpp`.
 - Analysis engine: `exec_realloc` no longer calls `PointsToSet::size()` on a
   `top` points-to set (a pointer returned by an unknown function, or loaded
   from memory the analysis knows nothing about). A build with assertions

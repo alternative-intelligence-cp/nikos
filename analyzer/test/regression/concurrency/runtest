@@ -577,4 +577,23 @@ if __name__ == '__main__':
                'concurrency', 'safe', entry_points=['main'],
                opt_level='none', function_checks=[('main', 'ok')]))
 
+    # test-63: move construction, move assignment, swap and release() on a
+    # std::unique_lock wrapping a std::shared_lock never make it an exclusive
+    # lock (main's writes at lines 47, 50, 53 and 55 race with worker's at
+    # line 15), and never release or hide a std::mutex that is held (line 32)
+    t.add(Test('test-63-unique-lock-reader-guard-move-swap-release.cpp',
+               'test-63-unique-lock-reader-guard-move-swap-release.cpp (opt=basic)',
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerPv', '_Z7controlPv'],
+               opt_level='basic',
+               line_checks=[(15, 'warning'), (32, 'ok'), (47, 'warning'),
+                            (50, 'warning'), (53, 'warning'), (55, 'warning')]))
+    t.add(Test('test-63-unique-lock-reader-guard-move-swap-release.cpp',
+               'test-63-unique-lock-reader-guard-move-swap-release.cpp (opt=none)',
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerPv', '_Z7controlPv'],
+               opt_level='none',
+               line_checks=[(15, 'warning'), (32, 'ok'), (47, 'warning'),
+                            (50, 'warning'), (53, 'warning'), (55, 'warning')]))
+
     t.run()
