@@ -480,4 +480,66 @@ if __name__ == '__main__':
                opt_level='none',
                function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
 
+    # test-57: a std::scoped_lock over a std::mutex and a std::shared_lock, in
+    # both orders, still locks the std::mutex: the writes under it (lines 23
+    # and 29) are protected, the writes after it (lines 25 and 31) are not
+    t.add(Test('test-57-scoped-lock-mixed-exclusive-shared.cpp',
+               'test-57-scoped-lock-mixed-exclusive-shared.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               line_checks=[(12, 'ok'), (13, 'ok'), (23, 'ok'), (25, 'warning'),
+                            (29, 'ok'), (31, 'warning')]))
+    t.add(Test('test-57-scoped-lock-mixed-exclusive-shared.cpp',
+               'test-57-scoped-lock-mixed-exclusive-shared.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               line_checks=[(12, 'ok'), (13, 'ok'), (23, 'ok'), (25, 'warning'),
+                            (29, 'ok'), (31, 'warning')]))
+
+    # test-58: a std::unique_lock wrapping a std::shared_lock holds only a
+    # reader lock, through its constructor (line 11) and through lock() (line
+    # 22); after unlock() nothing is held (line 24)
+    t.add(Test('test-58-unique-lock-wrapping-shared-lock-race.cpp',
+               'test-58-unique-lock-wrapping-shared-lock-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               line_checks=[(11, 'warning'), (22, 'warning'), (24, 'warning')]))
+    t.add(Test('test-58-unique-lock-wrapping-shared-lock-race.cpp',
+               'test-58-unique-lock-wrapping-shared-lock-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               line_checks=[(11, 'warning'), (22, 'warning'), (24, 'warning')]))
+
+    # test-59: control: std::lock_guard and std::unique_lock on a
+    # std::shared_mutex lock it exclusively, so the writes are protected
+    t.add(Test('test-59-shared-mutex-exclusive-guards.cpp',
+               'test-59-shared-mutex-exclusive-guards.cpp (opt=basic)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               line_checks=[(10, 'ok'), (19, 'ok')]))
+    t.add(Test('test-59-shared-mutex-exclusive-guards.cpp',
+               'test-59-shared-mutex-exclusive-guards.cpp (opt=none)',
+               'concurrency', 'safe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               line_checks=[(10, 'ok'), (19, 'ok')]))
+
+    # test-60: libc++ ABI-tagged twins of test-57, test-58 and test-59, one
+    # thread routine per kind of guard
+    t.add(Test('test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll',
+               'test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6mixed1Pv', '_Z6mixed2Pv',
+                             '_Z6nestedPv', '_Z7controlPv'],
+               opt_level='basic',
+               function_checks=[('_Z6mixed1Pv', 'ok'), ('_Z6mixed2Pv', 'ok'),
+                                ('_Z6nestedPv', 'warning'),
+                                ('_Z7controlPv', 'ok')]))
+    t.add(Test('test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll',
+               'test-60-libcpp-tagged-mixed-and-nested-reader-guards.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6mixed1Pv', '_Z6mixed2Pv',
+                             '_Z6nestedPv', '_Z7controlPv'],
+               opt_level='none',
+               function_checks=[('_Z6mixed1Pv', 'ok'), ('_Z6mixed2Pv', 'ok'),
+                                ('_Z6nestedPv', 'warning'),
+                                ('_Z7controlPv', 'ok')]))
+
     t.run()
