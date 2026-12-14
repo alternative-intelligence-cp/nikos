@@ -314,4 +314,18 @@ if __name__ == '__main__':
                             (18, 'error'),
                             (20, 'warning')],
                info_checks=[(18, 'offset', {'type': 'u64', 'lb': 16, 'ub': 8589934588})]))
+    # test-78: realloc() of a pointer whose points-to set is top (the result of
+    # an unknown function). A build with assertions used to abort in
+    # PointsToSet::size(); a release build gives the same warnings before and
+    # after.
+    t.add(Test('test-78-realloc-unknown-pointer.c',
+               'test-78-realloc-unknown-pointer.c (realloc on unknown pointer)',
+               ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
+               'unsafe',
+               line_checks=[(8, 'warning'), (12, 'warning'), (13, 'warning')]))
+    t.add(Test('test-78-realloc-unknown-pointer.c',
+               'test-78-realloc-unknown-pointer.c (realloc on unknown pointer, opt=none)',
+               ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
+               'unsafe', opt_level='none',
+               line_checks=[(8, 'warning'), (12, 'warning'), (13, 'warning')]))
     t.run()

@@ -3124,21 +3124,6 @@ private:
                              MemoryInitialValue::Uninitialized);
   }
 
-  /// \brief Execute a call to libc realloc
-  ///
-  /// #include <stdlib.h>
-  /// void* realloc(void* ptr, size_t size);
-  ///
-  /// The realloc() function tries to change the size of the allocation pointed
-  /// to by ptr to size, and returns ptr.  If there is not enough room to
-  /// enlarge the memory allocation pointed to by ptr, realloc() creates a new
-  /// allocation, copies as much of the old data pointed to by ptr as will fit
-  /// to the new allocation, frees the old allocation, and returns a pointer to
-  /// the allocated memory.  If ptr is NULL, realloc() is identical to a call to
-  /// malloc() for size bytes.  If size is zero and ptr is not NULL, a new,
-  /// minimum sized object is allocated and the original object is freed.  When
-  /// extending a region allocated with calloc(3), realloc(3) does not guarantee
-  /// that the additional memory is also zero-filled.
   /// \brief Execute `realloc(NULL, size)`, which behaves like `malloc(size)`
   void exec_realloc_null(ar::CallBase* call) {
     const ScalarLit& size = this->_lit_factory.get_scalar(call->argument(1));
@@ -3174,6 +3159,21 @@ private:
     this->_inv.normal().normalize();
   }
 
+  /// \brief Execute a call to libc realloc
+  ///
+  /// #include <stdlib.h>
+  /// void* realloc(void* ptr, size_t size);
+  ///
+  /// The realloc() function tries to change the size of the allocation pointed
+  /// to by ptr to size, and returns ptr.  If there is not enough room to
+  /// enlarge the memory allocation pointed to by ptr, realloc() creates a new
+  /// allocation, copies as much of the old data pointed to by ptr as will fit
+  /// to the new allocation, frees the old allocation, and returns a pointer to
+  /// the allocated memory.  If ptr is NULL, realloc() is identical to a call to
+  /// malloc() for size bytes.  If size is zero and ptr is not NULL, a new,
+  /// minimum sized object is allocated and the original object is freed.  When
+  /// extending a region allocated with calloc(3), realloc(3) does not guarantee
+  /// that the additional memory is also zero-filled.
   void exec_realloc(ar::CallBase* call) {
     this->init_global_operands(call);
 
@@ -3234,8 +3234,10 @@ private:
     // Here `this->_inv` represents the `ptr != NULL` path.
     this->refine_addresses(ptr.var());
     PointsToSet old_addrs = this->_inv.normal().pointer_to_points_to(ptr.var());
+    // `old_addrs` may be top (e.g. a pointer returned by an unknown function):
+    // size() and begin() are only defined on a set
     if (old_addrs.is_empty() ||
-        (old_addrs.size() == 1 &&
+        (old_addrs.is_set() && old_addrs.size() == 1 &&
          !isa< DynAllocMemoryLocation >(*old_addrs.begin()))) {
       // realloc() on a non-null, non-heap pointer is undefined behavior
       if (null_branch) {
