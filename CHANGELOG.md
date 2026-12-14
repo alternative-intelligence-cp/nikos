@@ -56,10 +56,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   such a pointer, a read through a null entry of a global table of pointers,
   and a call through a null global function pointer. Inter mode still reports
   each of them as an `error`.
-  Warnings that intra mode derived from an incomplete set of targets
-  (a use after free or after return, a buffer overflow on one of the targets
-  found) are replaced by the unknown memory access warning on the same
-  statement. Inter mode without the `concurrency` analysis does not use the
+  Warnings that intra mode derived from an incomplete set of targets (a use
+  after free or after return, a buffer overflow on one of the targets found)
+  are replaced by the unknown memory access warning on the same statement. The
+  kind of a warning may thus change at the same location in intra mode when a
+  pointer has no known target: a buffer overflow or a use after free warning
+  becomes an unknown memory access warning, and a pointer overflow or an
+  unknown function pointer call warning may come with it. The location keeps
+  an alarm. Inter mode without the `concurrency` analysis does not use the
   pointer analysis and is unchanged.
 - Concurrency checker: the data race check and the deadlock check use the
   targets the pointer analysis found for a pointer that may also hold an
