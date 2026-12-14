@@ -392,4 +392,52 @@ if __name__ == '__main__':
                'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
                function_checks=[('_Z6workerPv', 'warning'), ('main', 'warning')]))
 
+    # test-50: main's only use of mutexes is a std::lock_guard wrapping a
+    # std::shared_lock, and the thread is created by a helper function (the
+    # number of threads known in main is 0): the reader guard counts as a use
+    # of mutexes, so main's unprotected write (line 32) is reported
+    t.add(Test('test-50-reader-guard-helper-spawn-race.cpp',
+               'test-50-reader-guard-helper-spawn-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(11, 'ok'), (32, 'warning')]))
+    t.add(Test('test-50-reader-guard-helper-spawn-race.cpp',
+               'test-50-reader-guard-helper-spawn-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(11, 'ok'), (32, 'warning')]))
+
+    # test-51: the same with main's write inside the reader guard (line 28):
+    # a reader lock does not protect a write
+    t.add(Test('test-51-reader-guard-helper-spawn-write-race.cpp',
+               'test-51-reader-guard-helper-spawn-write-race.cpp (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic', line_checks=[(10, 'ok'), (28, 'warning')]))
+    t.add(Test('test-51-reader-guard-helper-spawn-write-race.cpp',
+               'test-51-reader-guard-helper-spawn-write-race.cpp (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none', line_checks=[(10, 'ok'), (28, 'warning')]))
+
+    # test-52: libc++ ABI-tagged twin of test-50
+    t.add(Test('test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll',
+               'test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+    t.add(Test('test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll',
+               'test-52-libcpp-tagged-reader-guard-helper-spawn-race.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+
+    # test-53: libc++ ABI-tagged twin of test-51
+    t.add(Test('test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll',
+               'test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+    t.add(Test('test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll',
+               'test-53-libcpp-tagged-reader-guard-helper-spawn-write-race.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+
     t.run()

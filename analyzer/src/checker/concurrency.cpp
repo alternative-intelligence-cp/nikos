@@ -691,8 +691,11 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     if (is_non_exclusive_guard_symbol(name)) {
       // A guard wrapping only std::shared_lock (or an empty std::scoped_lock<>)
       // acquires only reader locks (or none) and must never enter the exclusive
-      // lockset or suppress write race warnings.
-      return Operation::None;
+      // lockset or suppress write race warnings. It is still a use of mutexes:
+      // the function must stay in `_uses_mutexes`, otherwise its unprotected
+      // writes are taken for sequential accesses when its thread count is 0
+      // (e.g. a thread spawned by a helper function).
+      return Operation::ReaderGuard;
     }
     // Move constructor of std::unique_lock: transfer ownership from
     // argument(1) to argument(0).
@@ -761,7 +764,8 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     return Operation::GuardUnlock;
   } else if (is_unique_lock_method(name, true)) {
     if (is_non_exclusive_guard_symbol(name)) {
-      return Operation::None;
+      // std::unique_lock<std::shared_lock<...>>::lock() acquires a reader lock
+      return Operation::ReaderGuard;
     }
     // std::unique_lock::lock(): argument(0) is the guard `this`.
     guard = call->argument(0);
@@ -877,7 +881,8 @@ void ConcurrencyChecker::collect_functions() {
             op == Operation::GuardAdopt || op == Operation::GuardBind ||
             op == Operation::GuardRelock || op == Operation::GuardUnlock ||
             op == Operation::GuardRelease || op == Operation::GuardMove ||
-            op == Operation::GuardMoveAssign || op == Operation::GuardSwap) {
+            op == Operation::GuardMoveAssign || op == Operation::GuardSwap ||
+            op == Operation::ReaderGuard) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -1163,6 +1168,9 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           if (current.threads && *current.threads > 0) {
             current.threads = *current.threads - 1;
           }
+        } break;
+        case Operation::ReaderGuard: {
+          // Reader locks never enter the exclusive must-lockset
         } break;
         case Operation::None: {
         } break;

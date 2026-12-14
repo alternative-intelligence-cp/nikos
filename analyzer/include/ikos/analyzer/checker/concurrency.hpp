@@ -89,6 +89,11 @@ private:
     GuardMove,
     GuardMoveAssign,
     GuardSwap,
+    /// A guard operation that acquires no exclusive lock (for instance a
+    /// `std::lock_guard`, `std::unique_lock` or `std::scoped_lock` wrapping
+    /// only `std::shared_lock` objects, which holds reader locks): it counts as
+    /// a use of mutexes, see `collect_functions`, but never changes the lockset
+    ReaderGuard,
     Create,
     Join,
   };
