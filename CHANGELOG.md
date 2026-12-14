@@ -156,7 +156,38 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   - a call that is ill-typed or that cannot be resolved makes the rest of the
     path unreachable without an alarm;
   - `ikos-pp` deletes a faulting instruction whose result is not used, before
-    the analysis.
+    the analysis;
+  - a write through a pointer that may be either a known object or an unknown
+    value (`p = c ? &len : pick()`, with `pick` external) is ignored, as a
+    write through an unknown pointer is: the known object keeps its value,
+    and a later use of that value can be proven safe
+    (`set_len(p); a[len] = 1;`). This holds for a store, for `memcpy` and
+    `memset`, for the libc functions with a model that write through an
+    argument (`read`, `fgets`, `gets`, `scanf`, `strcpy`, `strncpy`,
+    `strcat`, `sprintf`, `snprintf`) and for the call of an external
+    function. In both modes, and in `2.5.1`. The `sound` analysis warns on
+    the statement that writes: an ignored memory write, an ignored side
+    effect of a call or, for an external function, its warning on every call
+    of one. `sound` is one of the default analyses of `ikos`; a run with `-a`
+    has it only if the list names it. Without it, the store and most of
+    these calls keep an unknown memory access warning on their own
+    statement, and the call of an external function has none;
+  - in inter mode, a function is analyzed only for the calls that the
+    analysis follows from the entry points, with their arguments. A function
+    whose address is given to external code (as an argument, also through a
+    function pointer that may be unknown, or in a structure) or to
+    `pthread_create` is not analyzed for the calls made from there: an
+    access in it that only such a call makes fail is not reported, and a
+    function with no other call gets no check at all. The `sound` analysis
+    warns on the call of the external function, and not on `pthread_create`.
+    A thread start routine is analyzed, with unknown arguments, if it is
+    given as an entry point (`-e`). Also in `2.5.1`;
+  - in inter mode, a `memset` with a value other than zero over memory that
+    holds a pointer does not forget the pointer: the buffer overflow check
+    of a later access through it is made against the old target, and can
+    pass. The access keeps a null pointer warning, and the read of the
+    pointer an uninitialized variable warning, where those analyses run.
+    Also in `2.5.1`.
 
 ## [2.5.1] — 2026-12-14
 
