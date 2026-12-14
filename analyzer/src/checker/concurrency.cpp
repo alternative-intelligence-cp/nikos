@@ -590,6 +590,7 @@ GuardLocks guard_locks(const std::string& name,
 
 void ConcurrencyChecker::State::join_with(const State& other) {
   this->locks.join_with(other.locks); // intersection
+  this->unknown_locks.join_with(other.unknown_locks); // intersection
   if (!this->threads || !other.threads) {
     this->threads = boost::none;
   } else {
@@ -606,7 +607,9 @@ void ConcurrencyChecker::State::join_with(const State& other) {
 }
 
 bool ConcurrencyChecker::State::equals(const State& other) const {
-  if (!this->locks.equals(other.locks) || this->threads != other.threads ||
+  if (!this->locks.equals(other.locks) ||
+      !this->unknown_locks.equals(other.unknown_locks) ||
+      this->threads != other.threads ||
       this->guard_mutexes.size() != other.guard_mutexes.size()) {
     return false;
   }
@@ -757,21 +760,12 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
                call->argument(1)->type()->is_pointer()) {
       mutexes.push_back(call->argument(1));
     }
-    if (locks == GuardLocks::Unknown) {
-      // It is unknown what the guard wraps (it may be a std::shared_lock), so
-      // it adds no mutex to the lockset and it is bound to no mutex. It may
-      // also adopt a mutex that is already held and release it in its
-      // destructor, which cannot be tracked without a guard binding: every
-      // object it is given leaves the lockset now.
-      if (name.find("6chrono") == std::string::npos &&
-          name.find("12adopt_lock_t") == std::string::npos &&
-          !is_non_locking_guard_tag(name)) {
-        // The constructor locks every object it is given, whatever they are:
-        // one that is already held is a deadlock, see `check`.
-        return Operation::GuardUnknownLock;
-      }
-      return Operation::GuardUnknown;
-    }
+    // A guard whose template arguments cannot be decoded may wrap a
+    // std::shared_lock. It is bound to the objects it is given like any other
+    // guard, so that its release is tracked, but what it holds is only
+    // recorded for the deadlock check (`State::unknown_locks`): it never enters
+    // the exclusive lockset.
+    bool unknown = (locks == GuardLocks::Unknown);
     if (name.find("6chrono") != std::string::npos) {
       // Timed std::unique_lock constructors, taking a std::chrono duration
       // or time_point, only try to acquire the mutex for a bounded time
@@ -780,12 +774,12 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
       return Operation::GuardBind;
     }
     if (name.find("12adopt_lock_t") != std::string::npos) {
-      return Operation::GuardAdopt;
+      return unknown ? Operation::GuardUnknownAdopt : Operation::GuardAdopt;
     }
     if (is_non_locking_guard_tag(name)) {
       return Operation::GuardBind;
     }
-    return Operation::GuardLock;
+    return unknown ? Operation::GuardUnknownLock : Operation::GuardLock;
   } else if (is_guard_method(name, false) ||
              is_unique_lock_method(name, false)) {
     // Destructor of std::lock_guard/std::unique_lock or unique_lock::unlock():
@@ -802,9 +796,10 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
         return Operation::ReaderGuard;
       }
       case GuardLocks::Unknown: {
-        // It is unknown what the guard acquires: add no mutex to the lockset
-        // (`guard` and `mutexes` stay empty, so the operation changes nothing)
-        return Operation::GuardUnknown;
+        // It is unknown what the guard acquires: what it is bound to is
+        // recorded for the deadlock check only
+        guard = call->argument(0);
+        return Operation::GuardUnknownRelock;
       }
       case GuardLocks::Exclusive: {
       } break;
@@ -915,8 +910,9 @@ void ConcurrencyChecker::collect_functions() {
             op == Operation::GuardRelock || op == Operation::GuardUnlock ||
             op == Operation::GuardRelease || op == Operation::GuardMove ||
             op == Operation::GuardMoveAssign || op == Operation::GuardSwap ||
-            op == Operation::ReaderGuard || op == Operation::GuardUnknown ||
-            op == Operation::GuardUnknownLock) {
+            op == Operation::ReaderGuard || op == Operation::GuardUnknownLock ||
+            op == Operation::GuardUnknownAdopt ||
+            op == Operation::GuardUnknownRelock) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -982,7 +978,9 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         if (op == Operation::Lock || op == Operation::RecursiveLock ||
             op == Operation::GuardLock || op == Operation::GuardAdopt ||
             op == Operation::GuardBind || op == Operation::GuardRelock ||
-            op == Operation::Join) {
+            op == Operation::GuardUnknownLock ||
+            op == Operation::GuardUnknownAdopt ||
+            op == Operation::GuardUnknownRelock || op == Operation::Join) {
           // On the exception edge of an invoke, a lock acquisition or guard
           // constructor threw before owning the mutex (and the guard's
           // destructor will not run on unwind), and a throwing thread::join()
@@ -992,10 +990,19 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           invoke_exc_state = current;
         }
       }
+      // A released object leaves both locksets
+      auto release = [&](MemoryLocation* mem) {
+        current.locks.remove(mem);
+        current.unknown_locks.remove(mem);
+      };
+      auto release_everything = [&]() {
+        current.locks = Lockset::top();
+        current.unknown_locks = Lockset::top();
+      };
       auto release_all_guard_mutexes = [&]() {
         for (const auto& entry : current.guard_mutexes) {
           for (MemoryLocation* mem : entry.second) {
-            current.locks.remove(mem);
+            release(mem);
           }
         }
       };
@@ -1004,10 +1011,10 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         for (ar::Value* mutex : mutexes) {
           if (auto pts = this->points_to(mutex)) {
             for (MemoryLocation* mem : *pts) {
-              current.locks.remove(mem);
+              release(mem);
             }
           } else {
-            current.locks = Lockset::top();
+            release_everything();
           }
         }
       };
@@ -1025,23 +1032,16 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         case Operation::Unlock: {
           release_mutexes();
         } break;
-        case Operation::GuardUnknown:
-        case Operation::GuardUnknownLock: {
-          // A guard constructor whose template arguments cannot be decoded
-          // (`guard` is set), or lock() on such a guard (`guard` is null and
-          // there is no mutex). The constructed guard is bound to no mutex,
-          // and every object it is given leaves the lockset.
-          if (guard != nullptr) {
-            auto gpts = this->points_to(guard);
-            if (gpts && gpts->size() == 1) {
-              current.guard_mutexes.erase(*gpts->begin());
-            }
-          }
-          release_mutexes();
-        } break;
         case Operation::GuardLock:
         case Operation::GuardAdopt:
-        case Operation::GuardBind: {
+        case Operation::GuardBind:
+        case Operation::GuardUnknownLock:
+        case Operation::GuardUnknownAdopt: {
+          // What an undecodable guard holds goes to `unknown_locks`
+          bool unknown = (op == Operation::GuardUnknownLock ||
+                          op == Operation::GuardUnknownAdopt);
+          bool adopts = (op == Operation::GuardAdopt ||
+                         op == Operation::GuardUnknownAdopt);
           auto gpts = this->points_to(guard);
           if (gpts && gpts->size() == 1) {
             current.guard_mutexes.erase(*gpts->begin());
@@ -1057,22 +1057,24 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
                   it->second.join_with(*mpts);
                 }
               }
-              if ((op == Operation::GuardLock ||
-                   op == Operation::GuardAdopt) &&
-                  mpts->size() == 1) {
-                current.locks.add(*mpts->begin());
+              if (op != Operation::GuardBind && mpts->size() == 1) {
+                if (unknown) {
+                  current.unknown_locks.add(*mpts->begin());
+                } else {
+                  current.locks.add(*mpts->begin());
+                }
               }
-            } else if (op == Operation::GuardAdopt) {
+            } else if (adopts) {
               // Ownership of an already-locked mutex is adopted by an unknown
-              // guard (or unknown mutex): drop it from the must-lockset since
+              // guard (or unknown mutex): drop it from the must-locksets since
               // its subsequent unlock/destruction cannot be tracked via a
               // guard binding.
               if (mpts) {
                 for (MemoryLocation* mem : *mpts) {
-                  current.locks.remove(mem);
+                  release(mem);
                 }
               } else {
-                current.locks = Lockset::top();
+                release_everything();
               }
             }
           }
@@ -1094,7 +1096,7 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
             if (dpts) {
               if (auto dmpts = this->guard_mutexes(current, guard)) {
                 for (MemoryLocation* mem : *dmpts) {
-                  current.locks.remove(mem);
+                  release(mem);
                 }
               }
             } else {
@@ -1125,7 +1127,7 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           } else if (spts) {
             if (smpts) {
               for (MemoryLocation* mem : *smpts) {
-                current.locks.remove(mem);
+                release(mem);
               }
             }
           } else {
@@ -1184,10 +1186,15 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
             }
           }
         } break;
-        case Operation::GuardRelock: {
+        case Operation::GuardRelock:
+        case Operation::GuardUnknownRelock: {
           if (auto mpts = this->guard_mutexes(current, guard)) {
             if (mpts->size() == 1) {
-              current.locks.add(*mpts->begin());
+              if (op == Operation::GuardUnknownRelock) {
+                current.unknown_locks.add(*mpts->begin());
+              } else {
+                current.locks.add(*mpts->begin());
+              }
             }
           }
         } break;
@@ -1195,7 +1202,7 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           if (this->points_to(guard)) {
             if (auto mpts = this->guard_mutexes(current, guard)) {
               for (MemoryLocation* mem : *mpts) {
-                current.locks.remove(mem);
+                release(mem);
               }
             }
           } else {
@@ -1285,13 +1292,14 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
         this->classify(call, mutexes, guard, src_guard, start_routine);
     if (op == Operation::Lock || op == Operation::GuardLock ||
         op == Operation::GuardUnknownLock) {
-      // The state checked is the one before the call: an undecodable guard
-      // constructor is checked against what is held before it removes the
-      // objects it is given from the lockset.
+      // Locking an object that is already held is a deadlock whatever the
+      // object is, so an undecodable guard is checked like any other
       for (ar::Value* mutex : mutexes) {
         this->check_lock(call, mutex, this->points_to(mutex), call_context);
       }
-    } else if (op == Operation::GuardRelock && guard != nullptr) {
+    } else if ((op == Operation::GuardRelock ||
+                op == Operation::GuardUnknownRelock) &&
+               guard != nullptr) {
       auto state_it = this->_states.find(call);
       boost::optional< PointsToSet > mpts =
           (state_it != this->_states.end())
@@ -1362,18 +1370,20 @@ void ConcurrencyChecker::check_lock(
   if (state_it == this->_states.end() || state_it->second.locks.is_bottom()) {
     return;
   }
-  const Lockset& locks = state_it->second.locks;
+  // An object locked through an undecodable guard is held too
+  const State& state = state_it->second;
+  auto held = [&](MemoryLocation* mem) {
+    return state.locks.contains(mem) || state.unknown_locks.contains(mem);
+  };
 
   Result result = Result::Ok;
   if (pts) {
-    bool all_held =
-        std::all_of(pts->begin(), pts->end(), [&](MemoryLocation* mem) {
-          return locks.contains(mem);
-        });
-    bool any_held =
-        std::any_of(pts->begin(), pts->end(), [&](MemoryLocation* mem) {
-          return locks.contains(mem);
-        });
+    bool all_held = std::all_of(pts->begin(),
+                                pts->end(),
+                                [&](MemoryLocation* mem) { return held(mem); });
+    bool any_held = std::any_of(pts->begin(),
+                                pts->end(),
+                                [&](MemoryLocation* mem) { return held(mem); });
     if (all_held) {
       result = Result::Error;
     } else if (any_held) {

@@ -4,7 +4,8 @@
 ;   std::__1::lock_guard on @m: a self-deadlock, which must be an error;
 ; - _Z5adoptPv locks @m the same way, then hands it to a std::__1::lock_guard
 ;   constructed with std::adopt_lock: the guard takes over the lock that is
-;   held, it does not lock again, and no deadlock must be reported.
+;   held, it does not lock again, and no deadlock must be reported. The write
+;   under it is protected by @m, which std::__1::mutex::lock() locked.
 ; The guards' template argument is the undefined substitution S9_, so their
 ; symbols are deliberately not demanglable. They stand for any symbol the host
 ; demangler cannot decode. Such a guard adds no mutex to the lockset, since it

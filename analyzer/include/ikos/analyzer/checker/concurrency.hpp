@@ -61,6 +61,14 @@ private:
     /// \brief Mutexes definitely held
     Lockset locks;
 
+    /// \brief Objects definitely locked through a guard whose template
+    /// arguments cannot be decoded
+    ///
+    /// Such a guard may wrap a `std::shared_lock`, so these objects may be held
+    /// as reader locks only: they never protect a memory access. They only
+    /// count for the deadlock check.
+    Lockset unknown_locks;
+
     /// \brief Number of threads that may be running
     ThreadCount threads;
 
@@ -68,7 +76,10 @@ private:
     boost::container::flat_map< MemoryLocation*, PointsToSet > guard_mutexes;
 
     /// \brief Create the initial state: no lock held, unknown threads
-    State() : locks(Lockset::top()), threads(boost::none) {}
+    State()
+        : locks(Lockset::top()),
+          unknown_locks(Lockset::top()),
+          threads(boost::none) {}
 
     void join_with(const State& other);
     bool equals(const State& other) const;
@@ -94,16 +105,19 @@ private:
     /// only `std::shared_lock` objects, which holds reader locks): it counts as
     /// a use of mutexes, see `collect_functions`, but never changes the lockset
     ReaderGuard,
-    /// The constructor or `lock()` of a guard whose template arguments cannot
-    /// be decoded: it counts as a use of mutexes, adds no mutex to the lockset
-    /// and removes from it every object the guard is given (the guard may
-    /// adopt one and release it later)
-    GuardUnknown,
-    /// Same as `GuardUnknown`, for a constructor that acquires every object it
-    /// is given (no `std::adopt_lock`, `std::defer_lock`, `std::try_to_lock` or
-    /// timeout): locking an object that is already held is a deadlock whatever
-    /// the guard wraps, so it gets the deadlock check of `GuardLock`
+    /// The constructor of a guard whose template arguments cannot be decoded,
+    /// which locks every object it is given. The guard is bound to them and
+    /// they are recorded in `State::unknown_locks`: they count for the deadlock
+    /// check, and never enter the exclusive lockset. It counts as a use of
+    /// mutexes. (With `std::defer_lock`, `std::try_to_lock` or a timeout such
+    /// a constructor is a `GuardBind`.)
     GuardUnknownLock,
+    /// Same, for a constructor that takes `std::adopt_lock`: the guard takes
+    /// over objects that are already locked
+    GuardUnknownAdopt,
+    /// `lock()` on a guard whose template arguments cannot be decoded: what the
+    /// guard is bound to is recorded in `State::unknown_locks`
+    GuardUnknownRelock,
     Create,
     Join,
   };

@@ -73,27 +73,28 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   destructor of a mixed `std::scoped_lock<std::shared_lock<...>, std::mutex>`
   could be ignored while its constructor was not, leaving the `std::mutex` in
   the lockset for the rest of the function.
-  A guard that cannot be decoded (new `Operation::GuardUnknown`) counts as a
-  use of mutexes, adds no mutex to the lockset, and removes from the lockset
-  every object its constructor is given: it may adopt a mutex that is already
-  held, and its destructor then releases that mutex.
+  A guard that cannot be decoded counts as a use of mutexes and adds no mutex
+  to the lockset, since it may wrap a `std::shared_lock`. It is bound to the
+  objects its constructor is given like any other guard, so that a mutex it
+  adopts leaves the lockset when the guard releases it.
   What users see: a guard whose symbol the host demangler cannot decode no
   longer suppresses data-race warnings (it counted as an exclusive lock before).
   New tests:
   `concurrency/test-54-libcpp-tagged-undecodable-guard-dtor-race.ll`,
   `concurrency/test-55-libcpp-tagged-undecodable-guard-ctor-race.ll`,
   `concurrency/test-56-libcpp-tagged-undecodable-guard-adopt-race.ll`.
-- Concurrency checker: the constructor of a guard that cannot be decoded keeps
-  its deadlock check (new `Operation::GuardUnknownLock`). The change above had
-  dropped it: `m.lock()` followed by such a guard on `m` was no longer the
-  error `deadlock: mutex is already held` that `2.5.0` reports. This fault was
-  never released. A constructor that locks an object which is already held
-  deadlocks whatever the object is, so the check is made on every object the
-  constructor is given, unless it takes `std::adopt_lock`, `std::defer_lock`,
-  `std::try_to_lock` or a timeout. Still lost against `2.5.0`: such a guard is
-  not itself remembered as holding what it locks, so a second lock of the same
-  object after it is not reported. New test:
-  `concurrency/test-61-libcpp-tagged-undecodable-guard-deadlock.ll`.
+- Concurrency checker: a guard that cannot be decoded keeps its deadlock
+  checks. The change above had dropped them: `m.lock()` followed by such a
+  guard on `m`, two such guards on one mutex, a direct `lock()` of a mutex such
+  a guard holds, or `lock()` on such a guard that already holds its mutex were
+  no longer the error `deadlock: mutex is already held` that `2.5.0` reports.
+  This fault was never released. What such a guard locks is now recorded apart
+  from the exclusive lockset (`State::unknown_locks`; new operations
+  `GuardUnknownLock`, `GuardUnknownAdopt` and `GuardUnknownRelock`): it never
+  protects a memory access, and it counts for the deadlock check exactly as
+  the mutex of a guard that can be decoded does. New tests:
+  `concurrency/test-61-libcpp-tagged-undecodable-guard-deadlock.ll`,
+  `concurrency/test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll`.
 - Concurrency checker: the constructor of a guard that wraps only
   `std::shared_lock` objects erases the binding an earlier guard left at its
   location, as the constructors of the other guards do. Without it, the reader

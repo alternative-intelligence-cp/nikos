@@ -491,17 +491,18 @@ if __name__ == '__main__':
 
     # test-61 is registered here with the other undecodable guards: locking a
     # mutex that is already held through a guard whose symbol cannot be
-    # decoded is a deadlock (main); adopting it is not (_Z5adoptPv)
+    # decoded is a deadlock (main); adopting it is not, and the write under
+    # the adopted mutex is protected (_Z5adoptPv)
     t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
                'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=basic)',
                'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
                opt_level='basic',
-               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
+               function_checks=[('_Z5adoptPv', 'ok'), ('main', 'error')]))
     t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
                'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=none)',
                'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
                opt_level='none',
-               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
+               function_checks=[('_Z5adoptPv', 'ok'), ('main', 'error')]))
 
     # test-57: a std::scoped_lock over a std::mutex and a std::shared_lock, in
     # both orders, still locks the std::mutex: the writes under it (lines 23
@@ -595,5 +596,35 @@ if __name__ == '__main__':
                opt_level='none',
                line_checks=[(15, 'warning'), (32, 'ok'), (47, 'warning'),
                             (50, 'warning'), (53, 'warning'), (55, 'warning')]))
+
+    # test-64: an object locked through a guard whose symbol cannot be decoded
+    # is held: locking it again is a deadlock (four forms), and it is not held
+    # any more once the guard released it, or if the constructor threw
+    t.add(Test('test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll',
+               'test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll (opt=basic)',
+               'concurrency', 'error',
+               entry_points=['main', '_Z9twoGuardsPv', '_Z9guardLockPv',
+                             '_Z6relockPv', '_Z8deferredPv', '_Z6unlockPv',
+                             '_Z6scopesPv', '_Z6throwsPv'],
+               opt_level='basic',
+               function_checks=[('_Z9twoGuardsPv', 'error'),
+                                ('_Z9guardLockPv', 'error'),
+                                ('_Z6relockPv', 'error'),
+                                ('_Z8deferredPv', 'error'),
+                                ('_Z6unlockPv', 'ok'), ('_Z6scopesPv', 'ok'),
+                                ('_Z6throwsPv', 'ok')]))
+    t.add(Test('test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll',
+               'test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll (opt=none)',
+               'concurrency', 'error',
+               entry_points=['main', '_Z9twoGuardsPv', '_Z9guardLockPv',
+                             '_Z6relockPv', '_Z8deferredPv', '_Z6unlockPv',
+                             '_Z6scopesPv', '_Z6throwsPv'],
+               opt_level='none',
+               function_checks=[('_Z9twoGuardsPv', 'error'),
+                                ('_Z9guardLockPv', 'error'),
+                                ('_Z6relockPv', 'error'),
+                                ('_Z8deferredPv', 'error'),
+                                ('_Z6unlockPv', 'ok'), ('_Z6scopesPv', 'ok'),
+                                ('_Z6throwsPv', 'ok')]))
 
     t.run()
