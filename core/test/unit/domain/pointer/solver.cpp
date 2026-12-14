@@ -61,6 +61,8 @@ using VarOperand =
     ikos::core::pointer::VariableOperand< Variable, MemLocation >;
 using AddrOperand =
     ikos::core::pointer::AddressOperand< Variable, MemLocation >;
+using UnknownOperand =
+    ikos::core::pointer::UnknownOperand< Variable, MemLocation >;
 using Assign = ikos::core::pointer::AssignConstraint< Variable, MemLocation >;
 using Store = ikos::core::pointer::StoreConstraint< Variable, MemLocation >;
 using Load = ikos::core::pointer::LoadConstraint< Variable, MemLocation >;
@@ -380,4 +382,117 @@ BOOST_AUTO_TEST_CASE(test_add_offset_bottom) {
               PointerAbsValue(Uninitialized::top(), Nullity::top(),
                               PointsToSet{x}, zero));
   BOOST_CHECK(s.get_pointer(q).is_bottom());
+}
+
+BOOST_AUTO_TEST_CASE(test_unknown_operand) {
+  // extern int* get(void);
+  // int x; int* g; int* h;
+  //
+  // p = get();    // unknown
+  // q = p + 4;
+  // r = &x; r = get();  // known target and unknown
+  // g = q;        // *pg = q
+  // t = g;        // t = *pg
+  // u = h;        // u = *ph, nothing was stored in h
+  // v = *p;       // read through an unknown pointer
+  VariableFactory vfac;
+  MemoryFactory memfac;
+  Variable p(vfac.get("p"));
+  Variable q(vfac.get("q"));
+  Variable r(vfac.get("r"));
+  Variable pg(vfac.get("pg"));
+  Variable ph(vfac.get("ph"));
+  Variable t(vfac.get("t"));
+  Variable u(vfac.get("u"));
+  Variable v(vfac.get("v"));
+  MemLocation x(memfac.get("x"));
+  MemLocation g(memfac.get("g"));
+  MemLocation h(memfac.get("h"));
+
+  ConstraintSystem s(64, Unsigned);
+  Interval zero(Int(0, 64, Unsigned));
+
+  s.add(Assign::create(p, UnknownOperand::create()));
+  s.add(
+      Assign::create(q, VarOperand::create(p, Interval(Int(4, 64, Unsigned)))));
+  s.add(Assign::create(r, AddrOperand::create(x, zero)));
+  s.add(Assign::create(r, UnknownOperand::create()));
+  s.add(Assign::create(pg, AddrOperand::create(g, zero)));
+  s.add(Assign::create(ph, AddrOperand::create(h, zero)));
+  s.add(Store::create(pg, VarOperand::create(q, zero)));
+  s.add(Load::create(t, VarOperand::create(pg, zero)));
+  s.add(Load::create(u, VarOperand::create(ph, zero)));
+  s.add(Load::create(v, VarOperand::create(p, zero)));
+
+  s.solve();
+
+  // An unknown pointer has no known target, and is marked
+  BOOST_CHECK(s.get_pointer(p).is_bottom());
+  BOOST_CHECK(s.is_unknown_pointer(p));
+
+  // The mark follows an assignment
+  BOOST_CHECK(s.get_pointer(q).is_bottom());
+  BOOST_CHECK(s.is_unknown_pointer(q));
+
+  // The known targets are kept beside the mark
+  BOOST_CHECK(s.get_pointer(r) == PointerAbsValue(Uninitialized::top(),
+                                                  Nullity::top(),
+                                                  PointsToSet{x},
+                                                  zero));
+  BOOST_CHECK(s.is_unknown_pointer(r));
+
+  // The mark follows a store, then a load
+  BOOST_CHECK(s.is_unknown_memory(g));
+  BOOST_CHECK(s.is_unknown_pointer(t));
+
+  // A pointer read from a memory where nothing was stored has no target, and
+  // is not marked: it was defined, by a load that found nothing
+  BOOST_CHECK(!s.is_unknown_memory(h));
+  BOOST_CHECK(s.get_pointer(u).is_bottom());
+  BOOST_CHECK(!s.is_unknown_pointer(u));
+
+  // A pointer read through an unknown pointer is unknown
+  BOOST_CHECK(s.is_unknown_pointer(v));
+
+  // Pointers to known locations are not marked
+  BOOST_CHECK(!s.is_unknown_pointer(pg));
+  BOOST_CHECK(!s.is_unknown_pointer(ph));
+  BOOST_CHECK(!s.is_unknown_memory(x));
+}
+
+BOOST_AUTO_TEST_CASE(test_undefined_operand) {
+  // int* f(int* p) { return p + 4; }  // no call to f in the system
+  //
+  // q = p + 4;
+  // *p = &x;
+  // t = *px;
+  VariableFactory vfac;
+  MemoryFactory memfac;
+  Variable p(vfac.get("p"));
+  Variable q(vfac.get("q"));
+  Variable ax(vfac.get("ax"));
+  Variable t(vfac.get("t"));
+  MemLocation x(memfac.get("x"));
+
+  ConstraintSystem s(64, Unsigned);
+  Interval zero(Int(0, 64, Unsigned));
+
+  s.add(
+      Assign::create(q, VarOperand::create(p, Interval(Int(4, 64, Unsigned)))));
+  s.add(Assign::create(ax, AddrOperand::create(x, zero)));
+  s.add(Store::create(p, VarOperand::create(ax, zero)));
+  s.add(Load::create(t, VarOperand::create(ax, zero)));
+
+  s.solve();
+
+  // No constraint defines `p`: it is unknown, and so is `q`
+  BOOST_CHECK(s.is_unknown_pointer(p));
+  BOOST_CHECK(s.get_pointer(q).is_bottom());
+  BOOST_CHECK(s.is_unknown_pointer(q));
+
+  // A store through an unknown pointer changes no known location
+  BOOST_CHECK(s.get_memory(x).is_bottom());
+  BOOST_CHECK(!s.is_unknown_memory(x));
+  BOOST_CHECK(s.get_pointer(t).is_bottom());
+  BOOST_CHECK(!s.is_unknown_pointer(t));
 }

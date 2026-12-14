@@ -328,4 +328,43 @@ if __name__ == '__main__':
                ['boa', 'uva', 'dbz', 'nullity', 'dfa', 'uaf'],
                'unsafe', opt_level='none',
                line_checks=[(8, 'warning'), (12, 'warning'), (13, 'warning')]))
+    # test-79 to test-86: intra-procedural mode. A pointer that comes from code
+    # or data that is not in the bundle is unknown for the pointer analysis.
+    # It used to be refined to "points nowhere": the path after the first
+    # access through it was unreachable, and nothing was reported on it.
+    t.add(Test('test-79-intra-extern-pointer.c',
+               'test-79-intra-extern-pointer.c (intra, result of an extern function)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(12, 'error')]))
+    t.add(Test('test-80-intra-extern-alloc.ll',
+               'test-80-intra-extern-alloc.ll (intra, block of an extern allocator)',
+               'boa', 'error', procedural='intra',
+               function_checks=[('main', 'error')]))
+    t.add(Test('test-81-intra-entry-param.c',
+               'test-81-intra-entry-param.c (intra, parameter of the entry point)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(9, 'error')]))
+    t.add(Test('test-82-intra-va-arg.c',
+               'test-82-intra-va-arg.c (intra, pointer read with va_arg)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(13, 'error')]))
+    t.add(Test('test-83-intra-out-param.c',
+               'test-83-intra-out-param.c (intra, pointer written by an extern function)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(10, 'error')]))
+    t.add(Test('test-84-intra-realloc-content.c',
+               'test-84-intra-realloc-content.c (intra, pointer kept across realloc)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(18, 'ok'), (19, 'error')]))
+    t.add(Test('test-85-intra-memcpy-extern.c',
+               'test-85-intra-memcpy-extern.c (intra, pointer copied from extern memory)',
+               'boa', 'error', procedural='intra',
+               line_checks=[(14, 'error')]))
+    # test-86: the unknown pointer is joined with a known one. Before, the
+    # first access was reported and the second one was proven (--opt=aggressive
+    # keeps `p` in one variable).
+    t.add(Test('test-86-intra-extern-join.c',
+               'test-86-intra-extern-join.c (intra, extern pointer joined with a global)',
+               'boa', 'unsafe', procedural='intra', opt_level='aggressive',
+               line_checks=[(11, 'warning'), (12, 'warning')]))
     t.run()

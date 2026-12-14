@@ -169,6 +169,14 @@ private:
   /// if they are unknown
   boost::optional< PointsToSet > points_to(ar::Value* pointer) const;
 
+  /// \brief Return memory locations the given value may point to, or none if
+  /// none is known
+  ///
+  /// Unlike `points_to`, the set may be incomplete: the value may also point
+  /// to unknown memory. `complete` tells if it is `points_to(pointer)`.
+  boost::optional< PointsToSet > known_targets(ar::Value* pointer,
+                                               bool& complete) const;
+
   /// \brief Collect the thread start routines and the functions using mutexes
   void collect_functions();
 
@@ -182,9 +190,13 @@ private:
                            CallContext* call_context);
 
   /// \brief Check the acquisition of a mutex
+  ///
+  /// \param pts Memory locations the operand may point to, if known
+  /// \param complete False if the operand may also point to unknown memory
   void check_lock(ar::CallBase* call,
                   ar::Value* operand,
                   const boost::optional< PointsToSet >& pts,
+                  bool complete,
                   CallContext* call_context);
 
 }; // end class ConcurrencyChecker

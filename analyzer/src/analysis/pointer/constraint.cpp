@@ -50,7 +50,8 @@ namespace ikos {
 namespace analyzer {
 
 PointerConstraints::PointerConstraints(const ar::DataLayout& dl)
-    : _system(dl.pointers.bit_width, Unsigned) {}
+    : _system(dl.pointers.bit_width, Unsigned),
+      _bit_width(dl.pointers.bit_width) {}
 
 PointerConstraints::~PointerConstraints() = default;
 
@@ -69,7 +70,16 @@ void PointerConstraints::results(PointerInfo& info) const {
             et = this->_system.pointer_end();
        it != et;
        ++it) {
-    info.insert(it->first, it->second);
+    if (this->_system.is_unknown_pointer(it->first)) {
+      // The pointer may hold a value the system knows nothing about (the
+      // result of unavailable code, for instance). The targets found are
+      // not all its targets: it shall not be used for a refinement.
+      info.insert_unknown(it->first,
+                          it->second.is_bottom() ? PointsToSet::empty()
+                                                 : it->second.points_to());
+    } else {
+      info.insert(it->first, it->second);
+    }
   }
 }
 

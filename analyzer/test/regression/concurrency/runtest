@@ -653,4 +653,16 @@ if __name__ == '__main__':
                                 ('_Z8adoptArgPv', 'warning'),
                                 ('_Z7relocksPv', 'warning')]))
 
+    # test-66: a write through a pointer that is the address of a global or
+    # the result of an external function. The targets the pointer analysis
+    # found are checked, although the pointer may have others.
+    t.add(Test('test-66-race-partly-unknown-pointer.c',
+               'test-66-race-partly-unknown-pointer.c (opt=basic)',
+               'concurrency', 'unsafe', opt_level='basic',
+               line_checks=[(21, 'warning')]))
+    t.add(Test('test-66-race-partly-unknown-pointer.c',
+               'test-66-race-partly-unknown-pointer.c (opt=aggressive)',
+               'concurrency', 'unsafe', opt_level='aggressive',
+               line_checks=[(21, 'warning')]))
+
     t.run()

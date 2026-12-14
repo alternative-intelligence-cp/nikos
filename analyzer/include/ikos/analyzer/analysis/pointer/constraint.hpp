@@ -47,6 +47,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <vector>
+
 #include <ikos/core/domain/pointer/solver.hpp>
 
 #include <ikos/ar/semantic/code.hpp>
@@ -76,6 +79,9 @@ class PointerConstraints {
 private:
   /// \brief System of pointer constraints
   core::pointer::ConstraintSystem< Variable*, MemoryLocation* > _system;
+
+  /// \brief Bit-width of pointers
+  uint64_t _bit_width;
 
 public:
   /// \brief Constructor
@@ -121,6 +127,7 @@ private:
       core::LinearExpression< MachineInt, Variable* >;
   using VarOp = core::pointer::VariableOperand< Variable*, MemoryLocation* >;
   using AddrOp = core::pointer::AddressOperand< Variable*, MemoryLocation* >;
+  using UnknownOp = core::pointer::UnknownOperand< Variable*, MemoryLocation* >;
   using AssignCst =
       core::pointer::AssignConstraint< Variable*, MemoryLocation* >;
   using StoreCst = core::pointer::StoreConstraint< Variable*, MemoryLocation* >;
@@ -156,6 +163,14 @@ public:
   void process_function_def(ar::Function* function,
                             const CodeInvariants& invariants) {
     this->process_function_decl(function);
+
+    if (std::find(_ctx.opts.entry_points.begin(),
+                  _ctx.opts.entry_points.end(),
+                  function) != _ctx.opts.entry_points.end()) {
+      // An entry point is called by code that is not in the bundle: its
+      // parameters are unknown, even if the bundle also calls it.
+      this->process_unknown_params(function);
+    }
 
     for (ar::BasicBlock* bb : *function->body()) {
       BasicBlockVisitor vis(this->_ctx,
@@ -198,6 +213,36 @@ public:
     Variable* gv_ptr = _ctx.var_factory->get_global(gv);
     MemoryLocation* gv_addr = _ctx.mem_factory->get_global(gv);
     this->_csts.add(AssignCst::create(gv_ptr, AddrOp::create(gv_addr, zero())));
+
+    if (gv->is_declaration()) {
+      // The global variable is defined (and initialized) by code that is not
+      // in the bundle: the pointers it holds are unknown.
+      this->_csts.add(StoreCst::create(gv_ptr, UnknownOp::create()));
+    }
+  }
+
+  /// \brief Mark the parameters of a function as unknown
+  ///
+  /// For a function that unavailable code may call: an entry point, or a
+  /// function whose address is given to unavailable code.
+  void process_unknown_params(ar::Function* function) {
+    LiteralFactory& lit_factory = *_ctx.lit_factory;
+    for (auto it = function->param_begin(), et = function->param_end();
+         it != et;
+         ++it) {
+      const Literal& param = lit_factory.get(*it);
+      if (param.is_scalar()) {
+        if (param.scalar().is_pointer_var()) {
+          this->_csts.add(
+              AssignCst::create(param.scalar().var(), UnknownOp::create()));
+        }
+      } else if (param.is_aggregate() && param.aggregate().is_var()) {
+        auto var = cast< InternalVariable >(param.aggregate().var());
+        auto addr = _ctx.mem_factory->get_aggregate(var->internal_var());
+        this->_csts.add(AssignCst::create(var, AddrOp::create(addr, zero())));
+        this->_csts.add(StoreCst::create(var, UnknownOp::create()));
+      }
+    }
   }
 
 private:
@@ -304,6 +349,46 @@ private:
             AssignCst::create(lhs.var(), VarOp::create(rhs.var(), zero())));
       } else {
         ikos_unreachable("unreachable");
+      }
+    }
+
+  private:
+    /// @}
+    /// \name Helpers for unknown pointers
+    /// @{
+
+    /// \brief Assign an unknown pointer to `lhs`
+    ///
+    /// For a variable defined by code or data that is not in the bundle. If
+    /// `lhs` is an aggregate, its memory may hold unknown pointers.
+    void assign_unknown(const Literal& lhs) {
+      if (lhs.is_scalar()) {
+        if (lhs.scalar().is_pointer_var()) {
+          this->_csts.add(
+              AssignCst::create(lhs.scalar().var(), UnknownOp::create()));
+        }
+      } else if (lhs.is_aggregate()) {
+        if (lhs.aggregate().is_var()) {
+          this->_csts.add(
+              StoreCst::create(this->aggregate_pointer(lhs.aggregate()),
+                               UnknownOp::create()));
+        }
+      } else {
+        ikos_unreachable("unreachable");
+      }
+    }
+
+    /// \brief The memory pointed by `value` may now hold unknown pointers
+    ///
+    /// For a memory that code which is not in the bundle may write.
+    void mem_write_unknown(ar::Value* value) {
+      if (!value->type()->is_pointer()) {
+        return;
+      }
+
+      const ScalarLit& ptr = this->_lit_factory.get_scalar(value);
+      if (ptr.is_pointer_var()) {
+        this->_csts.add(StoreCst::create(ptr.var(), UnknownOp::create()));
       }
     }
 
@@ -626,36 +711,56 @@ private:
       this->mem_write_aggregate(lhs_ptr, right);
     }
 
-    void operator()(ar::LandingPad*) {}
+    void operator()(ar::LandingPad* s) {
+      // The exception object comes from the code that raised it
+      this->assign_unknown(this->_lit_factory.get(s->result()));
+    }
 
     void operator()(ar::Resume*) {}
 
     void operator()(ar::CallBase* s) {
       // Collect potential callees
       std::vector< MemoryLocation* > callees;
+      bool unknown_callee = false;
 
       ar::Value* called = s->called();
       if (auto ptr = dyn_cast< ar::InternalVariable >(called)) {
         Variable* ptr_var = _ctx.var_factory->get_internal(ptr);
 
         if (!this->_function_pointer) {
+          // Function pointer analysis: the callees are what it computes, so
+          // they are unknown at this stage
+          this->process_unknown_call(s);
           return;
         }
 
-        PointsToSet points_to =
-            this->_function_pointer->get(ptr_var).points_to();
+        PointerAbsValue callee = this->_function_pointer->get(ptr_var);
 
-        if (points_to.is_top() || points_to.is_bottom()) {
+        if (callee.is_bottom()) {
+          // No information on the callees
+          this->process_unknown_call(s);
           return;
         }
 
-        std::copy(points_to.begin(),
-                  points_to.end(),
-                  std::back_inserter(callees));
+        PointsToSet points_to = callee.points_to();
+
+        if (points_to.is_top()) {
+          // The callee may be unknown code. The callees found, if any, are
+          // still possible callees.
+          unknown_callee = true;
+          points_to = this->_function_pointer->known_targets(ptr_var);
+        }
+
+        if (!points_to.is_top() && !points_to.is_bottom()) {
+          std::copy(points_to.begin(),
+                    points_to.end(),
+                    std::back_inserter(callees));
+        }
       } else if (auto cst = dyn_cast< ar::FunctionPointerConstant >(called)) {
         callees.push_back(_ctx.mem_factory->get_function(cst->function()));
       } else {
         // undefined, null, inline asm, global or local variable
+        this->process_unknown_call(s);
         return;
       }
 
@@ -663,6 +768,7 @@ private:
       for (MemoryLocation* mem : callees) {
         // Check if the callee is a function
         if (!isa< FunctionMemoryLocation >(mem)) {
+          unknown_callee = true;
           continue;
         }
 
@@ -671,6 +777,7 @@ private:
         if (!ar::TypeVerifier::is_valid_call(s, fun->type())) {
           // Ill-formed function call, ignore callee.
           // This could be because of an imprecision of the pointer analysis.
+          unknown_callee = true;
           continue;
         }
 
@@ -683,13 +790,85 @@ private:
           ikos_unreachable("unreachable");
         }
       }
+
+      if (unknown_callee) {
+        this->process_unknown_call(s);
+      }
     }
 
     void process_extern_call(ar::CallBase* s, ar::Function* fun) {
       if (fun->is_intrinsic()) {
         this->process_intrinsic_call(s, fun->intrinsic_id());
       } else {
-        // nothing to do
+        this->process_unknown_call(s);
+      }
+    }
+
+    /// \brief Add pointer constraints for a call to code that is not in the
+    /// bundle, or to an unknown callee
+    ///
+    /// The result is unknown. The memory pointed by a pointer argument may
+    /// hold unknown pointers after the call (as the value analysis forgets
+    /// it, see NumericalExecutionEngine::exec_unknown_call). A function given
+    /// as an argument may be called back with unknown arguments.
+    void process_unknown_call(ar::CallBase* s) {
+      for (auto it = s->arg_begin(), et = s->arg_end(); it != et; ++it) {
+        ar::Value* arg = *it;
+
+        if (!arg->type()->is_pointer()) {
+          continue;
+        }
+
+        this->mem_write_unknown(arg);
+        this->process_callback(arg);
+      }
+
+      this->assign_unknown_call_result(s);
+    }
+
+    /// \brief Mark the result of the call as unknown
+    void assign_unknown_call_result(ar::CallBase* s) {
+      if (s->has_result()) {
+        this->assign_unknown(this->_lit_factory.get(s->result()));
+      }
+    }
+
+    /// \brief The functions `arg` points to may be called by code that is not
+    /// in the bundle: their parameters are unknown
+    void process_callback(ar::Value* arg) {
+      std::vector< ar::Function* > functions;
+
+      if (auto cst = dyn_cast< ar::FunctionPointerConstant >(arg)) {
+        functions.push_back(cst->function());
+      } else if (auto iv = dyn_cast< ar::InternalVariable >(arg)) {
+        if (!this->_function_pointer) {
+          return;
+        }
+
+        PointsToSet points_to =
+            this->_function_pointer->get(_ctx.var_factory->get_internal(iv))
+                .points_to();
+
+        if (points_to.is_top() || points_to.is_bottom()) {
+          return;
+        }
+
+        for (MemoryLocation* mem : points_to) {
+          if (auto fun_mem = dyn_cast< FunctionMemoryLocation >(mem)) {
+            functions.push_back(fun_mem->function());
+          }
+        }
+      }
+
+      for (ar::Function* fun : functions) {
+        if (!fun->is_definition()) {
+          continue;
+        }
+
+        for (auto it = fun->param_begin(), et = fun->param_end(); it != et;
+             ++it) {
+          this->assign_unknown(this->_lit_factory.get(*it));
+        }
       }
     }
 
@@ -699,12 +878,20 @@ private:
         case ar::Intrinsic::MemoryMove: {
           this->process_mem_copy(s);
         } break;
-        case ar::Intrinsic::MemorySet:
+        case ar::Intrinsic::MemorySet: {
+          this->process_mem_set(s);
+        } break;
         case ar::Intrinsic::VarArgStart:
         case ar::Intrinsic::VarArgEnd:
         case ar::Intrinsic::VarArgGet:
-        case ar::Intrinsic::VarArgCopy:
-        case ar::Intrinsic::StackSave:
+        case ar::Intrinsic::VarArgCopy: {
+          // The variable arguments come from the caller, through a memory
+          // the system does not see
+          this->process_unknown_call(s);
+        } break;
+        case ar::Intrinsic::StackSave: {
+          this->assign_unknown_call_result(s);
+        } break;
         case ar::Intrinsic::StackRestore:
         case ar::Intrinsic::LifetimeStart:
         case ar::Intrinsic::LifetimeEnd:
@@ -720,8 +907,12 @@ private:
         case ar::Intrinsic::IkosCheckMemAccess:
         case ar::Intrinsic::IkosCheckStringAccess:
         case ar::Intrinsic::IkosAssumeMemSize:
+          break; // do nothing
         case ar::Intrinsic::IkosForgetMemory:
-        case ar::Intrinsic::IkosAbstractMemory:
+        case ar::Intrinsic::IkosAbstractMemory: {
+          // The memory now holds unknown values
+          this->mem_write_unknown(s->argument(0));
+        } break;
         case ar::Intrinsic::IkosWatchMemory:
         case ar::Intrinsic::IkosPartitioningVar:
         case ar::Intrinsic::IkosPartitioningJoin:
@@ -733,9 +924,20 @@ private:
         case ar::Intrinsic::LibcMalloc:
         case ar::Intrinsic::LibcCalloc:
         case ar::Intrinsic::LibcValloc:
-        case ar::Intrinsic::LibcAlignedAlloc:
+        case ar::Intrinsic::LibcAlignedAlloc: {
+          this->process_dyn_alloc(s);
+        } break;
         case ar::Intrinsic::LibcRealloc: {
           this->process_dyn_alloc(s);
+          // The new block holds the pointers of the old block
+          if (s->has_result()) {
+            const ScalarLit& lhs = this->_lit_factory.get_scalar(s->result());
+            const ScalarLit& ptr =
+                this->_lit_factory.get_scalar(s->argument(0));
+            if (lhs.is_pointer_var() && ptr.is_pointer_var()) {
+              this->mem_copy(lhs.var(), ptr.var());
+            }
+          }
         } break;
         case ar::Intrinsic::LibcFree:
         case ar::Intrinsic::LibcAbs:
@@ -747,7 +949,13 @@ private:
         case ar::Intrinsic::LibcPthreadCreate: {
           this->process_pthread_create(s);
         } break;
-        case ar::Intrinsic::LibcPthreadJoin:
+        case ar::Intrinsic::LibcPthreadJoin: {
+          // pthread_join(thread, retval) writes the value the thread
+          // returned in `*retval`
+          if (s->num_arguments() >= 2) {
+            this->mem_write_unknown(s->argument(1));
+          }
+        } break;
         case ar::Intrinsic::LibcPthreadMutexLock:
         case ar::Intrinsic::LibcPthreadMutexUnlock:
           break; // do nothing
@@ -760,12 +968,17 @@ private:
           break; // do nothing
         // <unistd.h>
         case ar::Intrinsic::LibcClose:
-        case ar::Intrinsic::LibcRead:
         case ar::Intrinsic::LibcWrite:
           break; // do nothing
+        case ar::Intrinsic::LibcRead: {
+          // read(fd, buf, count) writes unknown bytes in `buf`
+          this->mem_write_unknown(s->argument(1));
+        } break;
         // <stdio.h>
         case ar::Intrinsic::LibcGets:
         case ar::Intrinsic::LibcFgets: {
+          // The buffer holds unknown bytes
+          this->mem_write_unknown(s->argument(0));
           this->assign_call_result(s, s->argument(0));
         } break;
         case ar::Intrinsic::LibcGetc:
@@ -777,12 +990,20 @@ private:
         case ar::Intrinsic::LibcFputc:
         case ar::Intrinsic::LibcPrintf:
         case ar::Intrinsic::LibcFprintf:
+          break; // do nothing
         case ar::Intrinsic::LibcSprintf:
-        case ar::Intrinsic::LibcSnprintf:
+        case ar::Intrinsic::LibcSnprintf: {
+          // The buffer holds unknown bytes
+          this->mem_write_unknown(s->argument(0));
+        } break;
         case ar::Intrinsic::LibcScanf:
         case ar::Intrinsic::LibcFscanf:
-        case ar::Intrinsic::LibcSscanf:
-          break; // do nothing
+        case ar::Intrinsic::LibcSscanf: {
+          // The pointer arguments are written with unknown values
+          for (auto it = s->arg_begin(), et = s->arg_end(); it != et; ++it) {
+            this->mem_write_unknown(*it);
+          }
+        } break;
         case ar::Intrinsic::LibcFopen: {
           this->process_dyn_alloc(s);
         } break;
@@ -797,6 +1018,8 @@ private:
         case ar::Intrinsic::LibcStrncpy:
         case ar::Intrinsic::LibcStrcat:
         case ar::Intrinsic::LibcStrncat: {
+          // The destination holds unknown bytes
+          this->mem_write_unknown(s->argument(0));
           this->assign_call_result(s, s->argument(0));
         } break;
         case ar::Intrinsic::LibcStrcmp:
@@ -809,8 +1032,13 @@ private:
         case ar::Intrinsic::LibcStrdup:
         case ar::Intrinsic::LibcStrndup: {
           this->process_dyn_alloc(s);
+          // The new block holds unknown bytes
+          if (s->has_result()) {
+            this->mem_write_unknown(s->result());
+          }
         } break;
         case ar::Intrinsic::LibcStrcpyCheck: {
+          this->mem_write_unknown(s->argument(0));
           this->assign_call_result(s, s->argument(0));
         } break;
         case ar::Intrinsic::LibcMemoryCopyCheck:
@@ -818,8 +1046,12 @@ private:
           this->process_mem_copy(s);
           this->assign_call_result(s, s->argument(0));
         } break;
-        case ar::Intrinsic::LibcMemorySetCheck:
+        case ar::Intrinsic::LibcMemorySetCheck: {
+          this->process_mem_set(s);
+          this->assign_call_result(s, s->argument(0));
+        } break;
         case ar::Intrinsic::LibcStrcatCheck: {
+          this->mem_write_unknown(s->argument(0));
           this->assign_call_result(s, s->argument(0));
         } break;
         case ar::Intrinsic::LibcppNew:
@@ -862,6 +1094,19 @@ private:
       }
 
       this->mem_copy(dest.var(), src.var());
+    }
+
+    void process_mem_set(ar::CallBase* s) {
+      // memset(dest, value, size): a pointer read from `dest` afterwards is
+      // made of the byte `value`. Zero gives a null pointer, which needs no
+      // constraint. Any other byte gives a pointer the system does not know.
+      const ScalarLit& value = this->_lit_factory.get_scalar(s->argument(1));
+
+      if (value.is_machine_int() && value.machine_int().is_zero()) {
+        return;
+      }
+
+      this->mem_write_unknown(s->argument(0));
     }
 
     void process_dyn_alloc(ar::CallBase* s) {

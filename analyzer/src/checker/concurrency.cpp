@@ -862,6 +862,29 @@ boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
 }
 
 boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
+    known_targets(ar::Value* pointer, bool& complete) const {
+  complete = true;
+  if (auto pts = this->points_to(pointer)) {
+    return pts;
+  }
+  complete = false;
+  if (auto iv = dyn_cast< ar::InternalVariable >(pointer)) {
+    if (_ctx.pointer == nullptr) {
+      return boost::none;
+    }
+    // The pointer may hold an unknown value. The targets the pointer analysis
+    // found for it are still targets it may have.
+    PointsToSet pts = _ctx.pointer->results().known_targets(
+        _ctx.var_factory->get_internal(iv));
+    if (pts.is_top() || pts.is_bottom() || pts.is_empty()) {
+      return boost::none;
+    }
+    return pts;
+  }
+  return boost::none;
+}
+
+boost::optional< ConcurrencyChecker::PointsToSet > ConcurrencyChecker::
     guard_mutexes(const State& state, ar::Value* guard) const {
   auto gpts = this->points_to(guard);
   if (!gpts) {
@@ -1305,7 +1328,9 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
       // Locking an object that is already held is a deadlock whatever the
       // object is, so an undecodable guard is checked like any other
       for (ar::Value* mutex : mutexes) {
-        this->check_lock(call, mutex, this->points_to(mutex), call_context);
+        bool complete = true;
+        auto pts = this->known_targets(mutex, complete);
+        this->check_lock(call, mutex, pts, complete, call_context);
       }
     } else if ((op == Operation::GuardRelock ||
                 op == Operation::GuardUnknownRelock) &&
@@ -1315,7 +1340,7 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
           (state_it != this->_states.end())
               ? this->guard_mutexes(state_it->second, guard)
               : boost::none;
-      this->check_lock(call, guard, mpts, call_context);
+      this->check_lock(call, guard, mpts, /* complete = */ true, call_context);
     }
   }
 }
@@ -1330,7 +1355,10 @@ void ConcurrencyChecker::check_memory_access(ar::Statement* stmt,
   }
   const State& state = state_it->second;
 
-  auto pts = this->points_to(pointer);
+  // A subset of the targets is enough here: the access is checked for the
+  // targets found, even if the pointer may also point to unknown memory
+  bool complete = true;
+  auto pts = this->known_targets(pointer, complete);
   if (!pts) {
     return; // Unknown memory access, reported by the buffer overflow checker
   }
@@ -1371,11 +1399,11 @@ void ConcurrencyChecker::check_memory_access(ar::Statement* stmt,
                        {pointer});
 }
 
-void ConcurrencyChecker::check_lock(
-    ar::CallBase* call,
-    ar::Value* mutex,
-    const boost::optional< PointsToSet >& pts,
-    CallContext* call_context) {
+void ConcurrencyChecker::check_lock(ar::CallBase* call,
+                                    ar::Value* mutex,
+                                    const boost::optional< PointsToSet >& pts,
+                                    bool complete,
+                                    CallContext* call_context) {
   auto state_it = this->_states.find(call);
   if (state_it == this->_states.end() || state_it->second.locks.is_bottom()) {
     return;
@@ -1394,7 +1422,7 @@ void ConcurrencyChecker::check_lock(
     bool any_held = std::any_of(pts->begin(),
                                 pts->end(),
                                 [&](MemoryLocation* mem) { return held(mem); });
-    if (all_held) {
+    if (all_held && complete) {
       result = Result::Error;
     } else if (any_held) {
       result = Result::Warning;

@@ -6,6 +6,67 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
+## [Unreleased]
+
+### Fixed
+
+- Pointer analysis and analysis engine (`--proc=intra`, and any run with the
+  `concurrency` analysis): a pointer for which the pointer analysis found no
+  target is unknown, not a pointer to nothing. Since `2.5.0`, the engine refined
+  such a pointer to an empty points-to set at its first access or null check.
+  The rest of the path was then unreachable: nothing in it was checked and
+  nothing was reported, or a valid dereference was reported as a definite
+  invalid pointer dereference. This happened for the result of an external
+  function (`getenv`, `memchr`, an allocator defined in another module), for
+  `argv`, for a `va_arg` result, for memory an external function writes
+  (`strtol`'s end pointer, a `realloc`ed block, a buffer filled by `memcpy` from
+  such memory), for a caught exception object and for an external global. The
+  engine now applies no refinement when the pointer analysis has no
+  information. The pointer analysis now tracks unknown values: the constraint
+  solver has an "unknown" operand and marks the pointers and the memory
+  locations that may hold a pointer it knows nothing about; a pointer with no
+  defining constraint is unknown; such a pointer is exported as `top`. The
+  constraint generator marks the sources: external and unresolved calls (their
+  result, the memory their pointer arguments reach, the parameters of the
+  functions passed to them), the parameters of the entry points, external
+  globals, landing pads, `va_arg`, and the libc functions that the engine
+  models by forgetting memory. A pointer that is either unknown or the address
+  of a known object (a `phi` of both) was refined to the known object alone, in
+  `2.4.1` too: an out-of-bounds access through it could be proven safe. It is
+  now unknown. New tests: `boa/test-79-intra-extern-pointer.c`,
+  `boa/test-80-intra-extern-alloc.ll`, `boa/test-81-intra-entry-param.c`,
+  `boa/test-82-intra-va-arg.c`, `boa/test-83-intra-out-param.c`,
+  `boa/test-84-intra-realloc-content.c`, `boa/test-85-intra-memcpy-extern.c`,
+  `boa/test-86-intra-extern-join.c`, and two cases in the unit test
+  `core/test/unit/domain/pointer/solver.cpp`.
+  What users see: in intra mode, the code after an access through such a
+  pointer is analysed again, and its alarms are reported; expect more checks
+  and more warnings on code that uses external functions. An access through
+  such a pointer is reported as an access to unknown memory (a `warning`), as
+  in inter mode. Where `2.5.x` reported a definite invalid pointer dereference
+  (an `error`) in intra mode on a pointer read from a global that nothing
+  assigns, it now reports warnings on that statement: intra mode does not
+  assume that no other code sets the global. Inter mode reports the error as
+  before. Warnings that intra mode derived from an incomplete set of targets
+  (a use after free or after return, a buffer overflow on one of the targets
+  found) are replaced by the unknown memory access warning on the same
+  statement. Inter mode without the `concurrency` analysis does not use the
+  pointer analysis and is unchanged.
+- Concurrency checker: the data race check and the deadlock check use the
+  targets the pointer analysis found for a pointer that may also hold an
+  unknown value, so that an access to a shared object through such a pointer is
+  still checked. A lock acquired through such a pointer is not counted as
+  held, and acquiring a mutex through it while one of its known targets is held
+  is a `warning` (a possible deadlock), not an `error`. New test:
+  `concurrency/test-66-race-partly-unknown-pointer.c`.
+
+### Known limitations
+
+- Pointer analysis: a store through a pointer that may be unknown changes no
+  known memory location; a pointer stored as an integer and read back as a
+  pointer has no constraint. The concurrency checker does not check an access
+  through a pointer with no known target.
+
 ## [2.5.1] — 2026-12-14
 
 ### Fixed

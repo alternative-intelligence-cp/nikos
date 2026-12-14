@@ -58,6 +58,7 @@
 #include <iosfwd>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <ikos/core/semantic/dumpable.hpp>
@@ -75,7 +76,7 @@ namespace pointer {
 template < typename VariableRef, typename MemoryLocationRef >
 class Operand {
 public:
-  enum OperandKind { VariableKind, AddressKind };
+  enum OperandKind { VariableKind, AddressKind, UnknownKind };
 
 protected:
   // Kind of operand
@@ -196,6 +197,35 @@ public:
   }
 
 }; // end class AddressOperand
+
+/// \brief Unknown operand
+///
+/// A pointer the analysis knows nothing about: the result of a call to
+/// unavailable code, a pointer read from memory that such code wrote, a
+/// parameter of an entry point, etc.
+///
+/// This is not the same as "no operand". A pointer that was only assigned null
+/// or undefined values has no constraint and no target. A pointer that was
+/// assigned an unknown operand may point anywhere.
+template < typename VariableRef, typename MemoryLocationRef >
+class UnknownOperand final : public Operand< VariableRef, MemoryLocationRef > {
+private:
+  using OperandT = Operand< VariableRef, MemoryLocationRef >;
+
+private:
+  /// \brief Private constructor
+  UnknownOperand() : OperandT(OperandT::UnknownKind) {}
+
+public:
+  /// \brief Static constructor
+  static std::unique_ptr< UnknownOperand > create() {
+    return std::unique_ptr< UnknownOperand >(new UnknownOperand());
+  }
+
+  /// \brief Dump the operand, for debugging purpose
+  void dump(std::ostream& o) const override { o << "unknown"; }
+
+}; // end class UnknownOperand
 
 /// \brief Base class for pointer constraints
 template < typename VariableRef, typename MemoryLocationRef >
@@ -416,6 +446,8 @@ private:
       std::unordered_map< VariableRef, PointerAbsValueT, VariableHash >;
   using MemoryMap = std::
       unordered_map< MemoryLocationRef, PointerAbsValueT, MemoryLocationHash >;
+  using VariableSet = std::unordered_set< VariableRef, VariableHash >;
+  using MemorySet = std::unordered_set< MemoryLocationRef, MemoryLocationHash >;
 
 public:
   using PointerIterator = typename PointerMap::const_iterator;
@@ -432,6 +464,21 @@ private:
   //
   // `_memory[m]` contains the abstract union of all the pointers stored at `m`
   MemoryMap _memory;
+
+  // Pointer variables that are the result of at least one constraint
+  //
+  // A variable used as an operand that no constraint defines (a parameter of
+  // a function without a visible caller, the result of a statement that has
+  // no model) is unknown: see `is_unknown_pointer`.
+  VariableSet _defined;
+
+  // Pointer variables that may hold an unknown pointer, in addition to the
+  // targets in `_pointers`
+  VariableSet _unknown_pointers;
+
+  // Memory locations that may hold an unknown pointer, in addition to the
+  // targets in `_memory`
+  MemorySet _unknown_memory;
 
   // Bit-width of pointer offsets (e.g, 32 or 64)
   uint64_t _offsets_bit_width;
@@ -569,26 +616,43 @@ private:
         auto assign = static_cast< const AssignConstraintT* >(cst);
         PointerAbsValueT op_value = this->process_operand(assign->operand());
         this->add_pointer(assign->result(), op_value, op);
+        if (this->is_unknown_operand(assign->operand())) {
+          this->add_unknown_pointer(assign->result());
+        }
       } break;
       case ConstraintT::StoreKind: {
         auto store = static_cast< const StoreConstraintT* >(cst);
         PointerAbsValueT ptr_value = this->get_pointer(store->pointer());
         PointerAbsValueT op_value = this->process_operand(store->operand());
+        bool op_unknown = this->is_unknown_operand(store->operand());
+        // If `store->pointer()` may be unknown, the store may also write
+        // outside of the memory locations of this system. That memory has no
+        // name here, and a load through an unknown pointer is unknown.
         if (ptr_value.is_bottom()) {
           return;
         }
         for (MemoryLocationRef addr : ptr_value.points_to()) {
           this->add_memory(addr, op_value, op);
+          if (op_unknown) {
+            this->add_unknown_memory(addr);
+          }
         }
       } break;
       case ConstraintT::LoadKind: {
         auto load = static_cast< const LoadConstraintT* >(cst);
         PointerAbsValueT op_value = this->process_operand(load->operand());
+        if (this->is_unknown_operand(load->operand())) {
+          // Read of a memory this system knows nothing about
+          this->add_unknown_pointer(load->result());
+        }
         if (op_value.is_bottom()) {
           return;
         }
         for (MemoryLocationRef addr : op_value.points_to()) {
           this->add_pointer(load->result(), this->get_memory(addr), op);
+          if (this->is_unknown_memory(addr)) {
+            this->add_unknown_pointer(load->result());
+          }
         }
       } break;
       default: {
@@ -613,13 +677,73 @@ private:
                                 PointsToSetT{address_op->address()},
                                 address_op->offset());
       }
+      case OperandT::UnknownKind: {
+        // No known target. See is_unknown_operand()
+        return PointerAbsValueT::bottom(this->_offsets_bit_width,
+                                        this->_offsets_sign);
+      }
       default: {
         ikos_unreachable("unexpected kind");
       }
     }
   }
 
+  /// \brief Return true if the given operand may be an unknown pointer
+  bool is_unknown_operand(const OperandT* op) const {
+    switch (op->kind()) {
+      case OperandT::VariableKind: {
+        auto variable_op = static_cast< const VariableOperandT* >(op);
+        return this->is_unknown_pointer(variable_op->var());
+      }
+      case OperandT::AddressKind: {
+        return false;
+      }
+      case OperandT::UnknownKind: {
+        return true;
+      }
+      default: {
+        ikos_unreachable("unexpected kind");
+      }
+    }
+  }
+
+  /// \brief Mark the given pointer as possibly unknown
+  void add_unknown_pointer(VariableRef p) {
+    if (this->_unknown_pointers.insert(p).second) {
+      this->_change_seen = true;
+    }
+  }
+
+  /// \brief Mark the given memory location as possibly holding an unknown
+  /// pointer
+  void add_unknown_memory(MemoryLocationRef m) {
+    if (this->_unknown_memory.insert(m).second) {
+      this->_change_seen = true;
+    }
+  }
+
 public:
+  /// \brief Return true if the given pointer may be unknown
+  ///
+  /// In that case, `get_pointer(p)` only holds the targets the system knows
+  /// of, and it shall not be used to refine `p`.
+  ///
+  /// This is the case if an unknown operand reaches `p`, or if no constraint
+  /// defines `p`. Only meaningful after `solve()`.
+  bool is_unknown_pointer(VariableRef p) const {
+    return this->_unknown_pointers.find(p) != this->_unknown_pointers.end() ||
+           this->_defined.find(p) == this->_defined.end();
+  }
+
+  /// \brief Return true if the given memory location may hold an unknown
+  /// pointer
+  ///
+  /// In that case, `get_memory(m)` only holds the targets the system knows of.
+  /// Only meaningful after `solve()`.
+  bool is_unknown_memory(MemoryLocationRef m) const {
+    return this->_unknown_memory.find(m) != this->_unknown_memory.end();
+  }
+
   /// \brief Return the abstract value for the given pointer
   PointerAbsValueT get_pointer(VariableRef p) {
     auto it = this->_pointers.find(p);
@@ -705,6 +829,21 @@ public:
   void solve(std::size_t widening_threshold = 50,
              std::size_t /*narrowing_threshold*/ = 1) {
     this->_iteration = 0;
+
+    // Collect the pointers defined by a constraint
+    this->_defined.clear();
+    for (auto it = this->_csts.begin(), et = this->_csts.end(); it != et;
+         ++it) {
+      const ConstraintT* cst = it->get();
+      if (cst->kind() == ConstraintT::AssignKind) {
+        this->_defined.insert(
+            static_cast< const AssignConstraintT* >(cst)->result());
+      } else if (cst->kind() == ConstraintT::LoadKind) {
+        this->_defined.insert(
+            static_cast< const LoadConstraintT* >(cst)->result());
+      }
+    }
+
     Extrapolate widening_op(widening_threshold);
     do {
       this->_iteration++;

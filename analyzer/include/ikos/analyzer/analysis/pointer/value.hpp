@@ -79,6 +79,11 @@ private:
   /// \brief Map from variables to pointer abstract values
   PointerMap _map;
 
+  /// \brief Targets found for the pointers that may also hold an unknown value
+  ///
+  /// Such a pointer is top in `_map`.
+  std::unordered_map< Variable*, PointsToSet > _known_targets;
+
   /// \brief Data layout
   const ar::DataLayout& _data_layout;
 
@@ -109,6 +114,20 @@ public:
 
   /// \brief Insert an information about a pointer
   void insert(Variable* v, const PointerAbsValue&);
+
+  /// \brief Insert a pointer that may hold an unknown value
+  ///
+  /// `get(v)` is top. `known_targets` are the targets found for `v`: it may
+  /// point to them, and to anything else.
+  void insert_unknown(Variable* v, const PointsToSet& known_targets);
+
+  /// \brief Return the targets found for the given pointer
+  ///
+  /// These are all the targets of the pointer if `get(v)` is not top. If it
+  /// is top, they are only the targets the analysis found, and the pointer
+  /// may point to anything else: the set shall only be used where a subset of
+  /// the targets is enough, never as a refinement.
+  PointsToSet known_targets(Variable* v) const;
 
   /// \brief Dump the pointer constraints, for debugging purpose
   void dump(std::ostream&) const;

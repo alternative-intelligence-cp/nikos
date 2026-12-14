@@ -415,13 +415,14 @@ private:
 
     PointerAbsValue value = this->_pointer_info->get(ptr);
     if (value.is_bottom()) {
-      // The flow-insensitive pointer analysis does not track null or
-      // uninitialized pointer stores, so bottom means no valid memory
-      // locations (the pointer can only be null or uninitialized).
-      this->_inv.normal().pointer_refine(ptr, PointsToSet::empty());
-    } else {
-      this->_inv.normal().pointer_refine(ptr, value.points_to());
+      // The pointer analysis found no target for `ptr`. This is not a proof
+      // that `ptr` has no target: the pointer analysis does not model every
+      // statement (see PointerConstraintsGenerator). No information, no
+      // refinement.
+      return;
     }
+
+    this->_inv.normal().pointer_refine(ptr, value.points_to());
   }
 
   /// \brief Refine the addresses and offset of `ptr` using information from an
@@ -433,13 +434,11 @@ private:
 
     PointerAbsValue value = this->_pointer_info->get(ptr);
     if (value.is_bottom()) {
-      // The flow-insensitive pointer analysis does not track null or
-      // uninitialized pointer stores, so bottom means no valid memory
-      // locations (the pointer can only be null or uninitialized).
-      this->_inv.normal().pointer_refine(ptr, PointsToSet::empty());
-    } else {
-      this->_inv.normal().pointer_refine(ptr, value);
+      // No information, no refinement. See refine_addresses()
+      return;
     }
+
+    this->_inv.normal().pointer_refine(ptr, value);
   }
 
 private:

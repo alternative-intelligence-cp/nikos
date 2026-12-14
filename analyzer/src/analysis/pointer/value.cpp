@@ -56,6 +56,7 @@ PointerInfo::~PointerInfo() = default;
 
 void PointerInfo::clear() {
   this->_map.clear();
+  this->_known_targets.clear();
 }
 
 PointerAbsValue PointerInfo::get(Variable* v) const {
@@ -72,11 +73,40 @@ void PointerInfo::insert(Variable* v, const PointerAbsValue& value) {
   this->_map.insert({v, value});
 }
 
+void PointerInfo::insert_unknown(Variable* v,
+                                 const PointsToSet& known_targets) {
+  this->_map.insert(
+      {v,
+       PointerAbsValue::top(this->_data_layout.pointers.bit_width, Unsigned)});
+  if (!known_targets.is_bottom() && !known_targets.is_top() &&
+      !known_targets.is_empty()) {
+    this->_known_targets.insert({v, known_targets});
+  }
+}
+
+PointsToSet PointerInfo::known_targets(Variable* v) const {
+  auto it = this->_known_targets.find(v);
+  if (it != this->_known_targets.end()) {
+    return it->second;
+  }
+  PointerAbsValue value = this->get(v);
+  if (value.is_bottom()) {
+    return PointsToSet::empty();
+  }
+  return value.points_to();
+}
+
 void PointerInfo::dump(std::ostream& o) const {
   for (const auto& ptr : this->_map) {
     ptr.first->dump(o);
     o << " -> ";
     ptr.second.dump(o);
+    auto known = this->_known_targets.find(ptr.first);
+    if (known != this->_known_targets.end()) {
+      o << " (found: ";
+      known->second.dump(o);
+      o << ")";
+    }
     o << "\n";
   }
 }
