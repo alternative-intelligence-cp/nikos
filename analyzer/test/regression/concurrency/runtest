@@ -441,17 +441,21 @@ if __name__ == '__main__':
                function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
 
     # test-54: a guard destructor whose symbol cannot be decoded still
-    # releases the guard's mutex: the write after it in main is unprotected
+    # releases the guard's mutex: the write after it in main is unprotected.
+    # The write under the guard in _Z6lockedPv is protected: the constructor
+    # did lock the mutex
     t.add(Test('test-54-libcpp-tagged-undecodable-guard-dtor-race.ll',
                'test-54-libcpp-tagged-undecodable-guard-dtor-race.ll (opt=basic)',
-               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv', '_Z6lockedPv'],
                opt_level='basic',
-               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+               function_checks=[('_Z6workerPv', 'ok'), ('_Z6lockedPv', 'ok'),
+                                ('main', 'warning')]))
     t.add(Test('test-54-libcpp-tagged-undecodable-guard-dtor-race.ll',
                'test-54-libcpp-tagged-undecodable-guard-dtor-race.ll (opt=none)',
-               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv', '_Z6lockedPv'],
                opt_level='none',
-               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+               function_checks=[('_Z6workerPv', 'ok'), ('_Z6lockedPv', 'ok'),
+                                ('main', 'warning')]))
 
     # test-55: a guard constructor whose symbol cannot be decoded adds no
     # mutex to the lockset: the writes under it are reported in both threads
