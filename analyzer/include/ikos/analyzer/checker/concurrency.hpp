@@ -99,6 +99,11 @@ private:
     /// and removes from it every object the guard is given (the guard may
     /// adopt one and release it later)
     GuardUnknown,
+    /// Same as `GuardUnknown`, for a constructor that acquires every object it
+    /// is given (no `std::adopt_lock`, `std::defer_lock`, `std::try_to_lock` or
+    /// timeout): locking an object that is already held is a deadlock whatever
+    /// the guard wraps, so it gets the deadlock check of `GuardLock`
+    GuardUnknownLock,
     Create,
     Join,
   };

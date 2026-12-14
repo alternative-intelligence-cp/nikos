@@ -480,6 +480,20 @@ if __name__ == '__main__':
                opt_level='none',
                function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
 
+    # test-61 is registered here with the other undecodable guards: locking a
+    # mutex that is already held through a guard whose symbol cannot be
+    # decoded is a deadlock (main); adopting it is not (_Z5adoptPv)
+    t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
+               'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=basic)',
+               'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
+               opt_level='basic',
+               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
+    t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
+               'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=none)',
+               'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
+               opt_level='none',
+               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
+
     # test-57: a std::scoped_lock over a std::mutex and a std::shared_lock, in
     # both orders, still locks the std::mutex: the writes under it (lines 23
     # and 29) are protected, the writes after it (lines 25 and 31) are not

@@ -760,6 +760,13 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
       // also adopt a mutex that is already held and release it in its
       // destructor, which cannot be tracked without a guard binding: every
       // object it is given leaves the lockset now.
+      if (name.find("6chrono") == std::string::npos &&
+          name.find("12adopt_lock_t") == std::string::npos &&
+          !is_non_locking_guard_tag(name)) {
+        // The constructor locks every object it is given, whatever they are:
+        // one that is already held is a deadlock, see `check`.
+        return Operation::GuardUnknownLock;
+      }
       return Operation::GuardUnknown;
     }
     if (name.find("6chrono") != std::string::npos) {
@@ -905,7 +912,8 @@ void ConcurrencyChecker::collect_functions() {
             op == Operation::GuardRelock || op == Operation::GuardUnlock ||
             op == Operation::GuardRelease || op == Operation::GuardMove ||
             op == Operation::GuardMoveAssign || op == Operation::GuardSwap ||
-            op == Operation::ReaderGuard || op == Operation::GuardUnknown) {
+            op == Operation::ReaderGuard || op == Operation::GuardUnknown ||
+            op == Operation::GuardUnknownLock) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -1014,7 +1022,8 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
         case Operation::Unlock: {
           release_mutexes();
         } break;
-        case Operation::GuardUnknown: {
+        case Operation::GuardUnknown:
+        case Operation::GuardUnknownLock: {
           // A guard constructor whose template arguments cannot be decoded
           // (`guard` is set), or lock() on such a guard (`guard` is null and
           // there is no mutex). The constructed guard is bound to no mutex,
@@ -1262,7 +1271,11 @@ void ConcurrencyChecker::check(ar::Statement* stmt,
     ar::Function* start_routine = nullptr;
     Operation op =
         this->classify(call, mutexes, guard, src_guard, start_routine);
-    if (op == Operation::Lock || op == Operation::GuardLock) {
+    if (op == Operation::Lock || op == Operation::GuardLock ||
+        op == Operation::GuardUnknownLock) {
+      // The state checked is the one before the call: an undecodable guard
+      // constructor is checked against what is held before it removes the
+      // objects it is given from the lockset.
       for (ar::Value* mutex : mutexes) {
         this->check_lock(call, mutex, this->points_to(mutex), call_context);
       }
