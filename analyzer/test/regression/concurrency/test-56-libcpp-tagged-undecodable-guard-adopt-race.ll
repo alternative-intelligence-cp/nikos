@@ -8,7 +8,7 @@
 ; symbols are deliberately not demanglable. They stand for any symbol the host
 ; demangler cannot decode. The guard's destructor unlocks @m, so the write
 ; after it is unprotected and must warn: a mutex adopted by a guard that cannot
-; be decoded must leave the lockset when the guard releases it.
+; be decoded must not stay in the lockset.
 target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-pc-linux-gnu"
 

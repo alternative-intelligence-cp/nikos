@@ -113,7 +113,9 @@ private:
     /// a constructor is a `GuardBind`.)
     GuardUnknownLock,
     /// Same, for a constructor that takes `std::adopt_lock`: the guard takes
-    /// over objects that are already locked
+    /// over objects that are already locked. They leave the exclusive lockset
+    /// at once, since the guard may be released where the function does not
+    /// see it.
     GuardUnknownAdopt,
     /// `lock()` on a guard whose template arguments cannot be decoded: what the
     /// guard is bound to is recorded in `State::unknown_locks`

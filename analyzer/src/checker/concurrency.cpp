@@ -1064,6 +1064,16 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
                   current.locks.add(*mpts->begin());
                 }
               }
+              if (op == Operation::GuardUnknownAdopt) {
+                // The adopted mutex leaves the exclusive lockset now. The
+                // guard may be released where this function does not see it
+                // (moved into a callee, or destroyed by one), and an
+                // undecodable guard is never relied on to protect an access.
+                // The mutex stays in `unknown_locks`: it is held.
+                for (MemoryLocation* mem : *mpts) {
+                  current.locks.remove(mem);
+                }
+              }
             } else if (adopts) {
               // Ownership of an already-locked mutex is adopted by an unknown
               // guard (or unknown mutex): drop it from the must-locksets since

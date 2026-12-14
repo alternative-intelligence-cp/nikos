@@ -492,17 +492,17 @@ if __name__ == '__main__':
     # test-61 is registered here with the other undecodable guards: locking a
     # mutex that is already held through a guard whose symbol cannot be
     # decoded is a deadlock (main); adopting it is not, and the write under
-    # the adopted mutex is protected (_Z5adoptPv)
+    # the adopted mutex is still reported (_Z5adoptPv, see test-65)
     t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
                'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=basic)',
                'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
                opt_level='basic',
-               function_checks=[('_Z5adoptPv', 'ok'), ('main', 'error')]))
+               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
     t.add(Test('test-61-libcpp-tagged-undecodable-guard-deadlock.ll',
                'test-61-libcpp-tagged-undecodable-guard-deadlock.ll (opt=none)',
                'concurrency', 'error', entry_points=['main', '_Z5adoptPv'],
                opt_level='none',
-               function_checks=[('_Z5adoptPv', 'ok'), ('main', 'error')]))
+               function_checks=[('_Z5adoptPv', 'warning'), ('main', 'error')]))
 
     # test-57: a std::scoped_lock over a std::mutex and a std::shared_lock, in
     # both orders, still locks the std::mutex: the writes under it (lines 23
@@ -626,5 +626,31 @@ if __name__ == '__main__':
                                 ('_Z8deferredPv', 'error'),
                                 ('_Z6unlockPv', 'ok'), ('_Z6scopesPv', 'ok'),
                                 ('_Z6throwsPv', 'ok')]))
+
+    # test-65: an undecodable guard never protects a write. A mutex it adopts
+    # leaves the lockset at once, since the guard may be released in a callee
+    # (main: moved into one; _Z9heapGuardPv: destroyed by one), also when the
+    # guard pointer is unknown (_Z8adoptArgPv); and lock() on such a guard
+    # adds no mutex (_Z7relocksPv)
+    t.add(Test('test-65-libcpp-tagged-undecodable-guard-adopt-callee-release.ll',
+               'test-65-libcpp-tagged-undecodable-guard-adopt-callee-release.ll (opt=basic)',
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerPv', '_Z9heapGuardPv',
+                             '_Z8adoptArgPv', '_Z7relocksPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning'),
+                                ('_Z9heapGuardPv', 'warning'),
+                                ('_Z8adoptArgPv', 'warning'),
+                                ('_Z7relocksPv', 'warning')]))
+    t.add(Test('test-65-libcpp-tagged-undecodable-guard-adopt-callee-release.ll',
+               'test-65-libcpp-tagged-undecodable-guard-adopt-callee-release.ll (opt=none)',
+               'concurrency', 'unsafe',
+               entry_points=['main', '_Z6workerPv', '_Z9heapGuardPv',
+                             '_Z8adoptArgPv', '_Z7relocksPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning'),
+                                ('_Z9heapGuardPv', 'warning'),
+                                ('_Z8adoptArgPv', 'warning'),
+                                ('_Z7relocksPv', 'warning')]))
 
     t.run()

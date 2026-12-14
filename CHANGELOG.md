@@ -74,9 +74,10 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   could be ignored while its constructor was not, leaving the `std::mutex` in
   the lockset for the rest of the function.
   A guard that cannot be decoded counts as a use of mutexes and adds no mutex
-  to the lockset, since it may wrap a `std::shared_lock`. It is bound to the
-  objects its constructor is given like any other guard, so that a mutex it
-  adopts leaves the lockset when the guard releases it.
+  to the lockset, since it may wrap a `std::shared_lock`. A mutex that is
+  already held and that such a guard adopts leaves the lockset at once: the
+  guard may be released where the function does not see it, for instance moved
+  into a callee.
   What users see: a guard whose symbol the host demangler cannot decode no
   longer suppresses data-race warnings (it counted as an exclusive lock before).
   New tests:
@@ -92,9 +93,14 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   from the exclusive lockset (`State::unknown_locks`; new operations
   `GuardUnknownLock`, `GuardUnknownAdopt` and `GuardUnknownRelock`): it never
   protects a memory access, and it counts for the deadlock check exactly as
-  the mutex of a guard that can be decoded does. New tests:
+  the mutex of a guard that can be decoded does. The first version of this
+  change kept a mutex adopted by such a guard in the exclusive lockset until
+  the function saw the guard release it; with the guard moved into a callee,
+  or destroyed by one, the writes after it were reported as protected. This
+  fault was never released either. New tests:
   `concurrency/test-61-libcpp-tagged-undecodable-guard-deadlock.ll`,
-  `concurrency/test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll`.
+  `concurrency/test-64-libcpp-tagged-undecodable-guard-held-deadlock.ll`,
+  `concurrency/test-65-libcpp-tagged-undecodable-guard-adopt-callee-release.ll`.
 - Concurrency checker: the constructor of a guard that wraps only
   `std::shared_lock` objects erases the binding an earlier guard left at its
   location, as the constructors of the other guards do. Without it, the reader
