@@ -94,6 +94,11 @@ private:
     /// only `std::shared_lock` objects, which holds reader locks): it counts as
     /// a use of mutexes, see `collect_functions`, but never changes the lockset
     ReaderGuard,
+    /// The constructor or `lock()` of a guard whose template arguments cannot
+    /// be decoded: it counts as a use of mutexes, adds no mutex to the lockset
+    /// and removes from it every object the guard is given (the guard may
+    /// adopt one and release it later)
+    GuardUnknown,
     Create,
     Join,
   };

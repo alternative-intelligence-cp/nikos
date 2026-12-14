@@ -440,4 +440,44 @@ if __name__ == '__main__':
                opt_level='none',
                function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
 
+    # test-54: a guard destructor whose symbol cannot be decoded still
+    # releases the guard's mutex: the write after it in main is unprotected
+    t.add(Test('test-54-libcpp-tagged-undecodable-guard-dtor-race.ll',
+               'test-54-libcpp-tagged-undecodable-guard-dtor-race.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+    t.add(Test('test-54-libcpp-tagged-undecodable-guard-dtor-race.ll',
+               'test-54-libcpp-tagged-undecodable-guard-dtor-race.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+
+    # test-55: a guard constructor whose symbol cannot be decoded adds no
+    # mutex to the lockset: the writes under it are reported in both threads
+    t.add(Test('test-55-libcpp-tagged-undecodable-guard-ctor-race.ll',
+               'test-55-libcpp-tagged-undecodable-guard-ctor-race.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'warning'), ('main', 'warning')]))
+    t.add(Test('test-55-libcpp-tagged-undecodable-guard-ctor-race.ll',
+               'test-55-libcpp-tagged-undecodable-guard-ctor-race.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'warning'), ('main', 'warning')]))
+
+    # test-56: a guard whose symbol cannot be decoded adopts a mutex that is
+    # already held and releases it in its destructor: the mutex must not stay
+    # in the lockset, so the write after the guard in main is unprotected
+    t.add(Test('test-56-libcpp-tagged-undecodable-guard-adopt-race.ll',
+               'test-56-libcpp-tagged-undecodable-guard-adopt-race.ll (opt=basic)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='basic',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+    t.add(Test('test-56-libcpp-tagged-undecodable-guard-adopt-race.ll',
+               'test-56-libcpp-tagged-undecodable-guard-adopt-race.ll (opt=none)',
+               'concurrency', 'unsafe', entry_points=['main', '_Z6workerPv'],
+               opt_level='none',
+               function_checks=[('_Z6workerPv', 'ok'), ('main', 'warning')]))
+
     t.run()

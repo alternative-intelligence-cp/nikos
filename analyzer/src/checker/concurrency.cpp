@@ -533,50 +533,57 @@ bool extract_outer_template_args(const std::string& demangled,
 }
 
 /// \brief Populate `is_shared_lock` with one entry per template argument of a
-/// guard or `std::swap(unique_lock&)` symbol `name`, indicating whether that
-/// argument is `std::shared_lock<...>`. Returns true if decoded.
+/// guard symbol `name`, indicating whether that argument is
+/// `std::shared_lock<...>`. Returns true if decoded.
+///
+/// Returns false if the symbol cannot be demangled or parsed. There is no
+/// partial decoding: a guard whose template arguments are not all known must
+/// not be assumed to lock anything, see `guard_locks`.
 bool guard_shared_lock_args(const std::string& name,
                             std::vector< bool >& is_shared_lock) {
   is_shared_lock.clear();
   std::string demangled = demangle(name);
   std::vector< std::string > targs;
-  if (demangled != name && extract_outer_template_args(demangled, targs)) {
-    is_shared_lock.reserve(targs.size());
-    for (const std::string& targ : targs) {
-      is_shared_lock.push_back(is_demangled_shared_lock_type(targ));
-    }
-    return true;
-  }
-  // Fallback if demangling fails on a synthetic symbol
-  std::size_t ipos = name.find('I');
-  if (ipos != std::string::npos) {
-    std::size_t pos = ipos + 1;
-    if (pos < name.size() && name[pos] == 'J') {
-      ++pos;
-    }
-    for (const char* p : {"St11shared_lockI",
-                          "NS_11shared_lockI",
-                          "NSt3__111shared_lockI"}) {
-      if (name.compare(pos, std::strlen(p), p) == 0) {
-        is_shared_lock.push_back(true);
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/// \brief Return true if every template argument of a guard (or `unique_lock`
-/// `std::swap`) symbol `name` is `std::shared_lock<...>` (or the parameter pack
-/// is empty, e.g. `std::scoped_lock<>`), so it acquires no exclusive lock
-bool is_non_exclusive_guard_symbol(const std::string& name) {
-  std::vector< bool > is_shared;
-  if (!guard_shared_lock_args(name, is_shared)) {
+  if (demangled == name || !extract_outer_template_args(demangled, targs)) {
     return false;
   }
-  return std::all_of(is_shared.begin(), is_shared.end(), [](bool b) {
-    return b;
-  });
+  is_shared_lock.reserve(targs.size());
+  for (const std::string& targ : targs) {
+    is_shared_lock.push_back(is_demangled_shared_lock_type(targ));
+  }
+  return true;
+}
+
+/// \brief What the template arguments of a guard symbol say about its locks
+enum class GuardLocks {
+  /// At least one template argument is not `std::shared_lock<...>`: the guard
+  /// acquires an exclusive lock
+  Exclusive,
+  /// Every template argument is `std::shared_lock<...>` (the guard acquires
+  /// reader locks only), or the parameter pack is empty (`std::scoped_lock<>`)
+  Reader,
+  /// The template arguments cannot be decoded: it is unknown what the guard
+  /// locks
+  Unknown,
+};
+
+/// \brief Decode the template arguments of the guard symbol `name`, see
+/// `guard_shared_lock_args`
+///
+/// Only the operations that add a mutex to the lockset ask this question (a
+/// guard constructor and `lock()`), and they add one only for
+/// `GuardLocks::Exclusive`. The operations that release a mutex or move a
+/// guard binding (destructor, `unlock()`, `release()`, move and swap) never
+/// ask: skipping one of them would leave a mutex in the lockset forever.
+GuardLocks guard_locks(const std::string& name,
+                       std::vector< bool >& is_shared_lock) {
+  if (!guard_shared_lock_args(name, is_shared_lock)) {
+    return GuardLocks::Unknown;
+  }
+  bool all_shared = std::all_of(is_shared_lock.begin(),
+                                is_shared_lock.end(),
+                                [](bool b) { return b; });
+  return all_shared ? GuardLocks::Reader : GuardLocks::Exclusive;
 }
 
 } // end anonymous namespace
@@ -688,7 +695,19 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     mutexes.push_back(call->argument(0));
     return Operation::Unlock;
   } else if (is_guard_method(name, true)) {
-    if (is_non_exclusive_guard_symbol(name)) {
+    // Move constructor of std::unique_lock: transfer ownership from
+    // argument(1) to argument(0). It only moves a guard binding, so it does
+    // not depend on what the guard wraps.
+    if (is_unique_lock_move(name, false)) {
+      guard = call->argument(0);
+      if (call->num_arguments() >= 2) {
+        src_guard = call->argument(1);
+      }
+      return Operation::GuardMove;
+    }
+    std::vector< bool > is_shared;
+    GuardLocks locks = guard_locks(name, is_shared);
+    if (locks == GuardLocks::Reader) {
       // A guard wrapping only std::shared_lock (or an empty std::scoped_lock<>)
       // acquires only reader locks (or none) and must never enter the exclusive
       // lockset or suppress write race warnings. It is still a use of mutexes:
@@ -696,15 +715,6 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
       // writes are taken for sequential accesses when its thread count is 0
       // (e.g. a thread spawned by a helper function).
       return Operation::ReaderGuard;
-    }
-    // Move constructor of std::unique_lock: transfer ownership from
-    // argument(1) to argument(0).
-    if (is_unique_lock_move(name, false)) {
-      guard = call->argument(0);
-      if (call->num_arguments() >= 2) {
-        src_guard = call->argument(1);
-      }
-      return Operation::GuardMove;
     }
     // Constructor of std::lock_guard, std::unique_lock, or std::scoped_lock:
     // argument(0) is the guard `this`. Only std::scoped_lock takes multiple
@@ -722,22 +732,35 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
           ptr_args.push_back(arg);
         }
       }
-      std::vector< bool > is_shared;
-      bool decoded = guard_shared_lock_args(name, is_shared);
-      std::size_t offset =
-          (decoded && name.find("12adopt_lock_t") != std::string::npos &&
-           ptr_args.size() == is_shared.size() + 1)
-              ? 1
-              : 0;
-      for (std::size_t idx = offset; idx < ptr_args.size(); ++idx) {
-        std::size_t tidx = idx - offset;
-        if (!decoded || tidx >= is_shared.size() || !is_shared[tidx]) {
-          mutexes.push_back(ptr_args[idx]);
+      std::size_t offset = (locks == GuardLocks::Exclusive &&
+                            name.find("12adopt_lock_t") != std::string::npos &&
+                            ptr_args.size() == is_shared.size() + 1)
+                               ? 1
+                               : 0;
+      if (locks == GuardLocks::Exclusive &&
+          ptr_args.size() == is_shared.size() + offset) {
+        for (std::size_t idx = offset; idx < ptr_args.size(); ++idx) {
+          if (!is_shared[idx - offset]) {
+            mutexes.push_back(ptr_args[idx]);
+          }
         }
+      } else {
+        // The pointer arguments do not match the template arguments one to
+        // one, so it is unknown which of them are exclusive mutexes
+        locks = GuardLocks::Unknown;
+        mutexes = ptr_args;
       }
     } else if (call->num_arguments() >= 2 &&
                call->argument(1)->type()->is_pointer()) {
       mutexes.push_back(call->argument(1));
+    }
+    if (locks == GuardLocks::Unknown) {
+      // It is unknown what the guard wraps (it may be a std::shared_lock), so
+      // it adds no mutex to the lockset and it is bound to no mutex. It may
+      // also adopt a mutex that is already held and release it in its
+      // destructor, which cannot be tracked without a guard binding: every
+      // object it is given leaves the lockset now.
+      return Operation::GuardUnknown;
     }
     if (name.find("6chrono") != std::string::npos) {
       // Timed std::unique_lock constructors, taking a std::chrono duration
@@ -755,32 +778,35 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     return Operation::GuardLock;
   } else if (is_guard_method(name, false) ||
              is_unique_lock_method(name, false)) {
-    if (is_non_exclusive_guard_symbol(name)) {
-      return Operation::None;
-    }
     // Destructor of std::lock_guard/std::unique_lock or unique_lock::unlock():
-    // argument(0) is the guard `this`.
+    // argument(0) is the guard `this`. This never depends on what the guard
+    // wraps: releasing a guard that is bound to no mutex changes nothing.
     guard = call->argument(0);
     return Operation::GuardUnlock;
   } else if (is_unique_lock_method(name, true)) {
-    if (is_non_exclusive_guard_symbol(name)) {
-      // std::unique_lock<std::shared_lock<...>>::lock() acquires a reader lock
-      return Operation::ReaderGuard;
+    std::vector< bool > is_shared;
+    switch (guard_locks(name, is_shared)) {
+      case GuardLocks::Reader: {
+        // std::unique_lock<std::shared_lock<...>>::lock() acquires a reader
+        // lock
+        return Operation::ReaderGuard;
+      }
+      case GuardLocks::Unknown: {
+        // It is unknown what the guard acquires: add no mutex to the lockset
+        // (`guard` and `mutexes` stay empty, so the operation changes nothing)
+        return Operation::GuardUnknown;
+      }
+      case GuardLocks::Exclusive: {
+      } break;
     }
     // std::unique_lock::lock(): argument(0) is the guard `this`.
     guard = call->argument(0);
     return Operation::GuardRelock;
   } else if (is_unique_lock_release(name)) {
-    if (is_non_exclusive_guard_symbol(name)) {
-      return Operation::None;
-    }
     // std::unique_lock::release(): disassociate the guard without unlocking.
     guard = call->argument(0);
     return Operation::GuardRelease;
   } else if (is_unique_lock_move(name, true)) {
-    if (is_non_exclusive_guard_symbol(name)) {
-      return Operation::None;
-    }
     // std::unique_lock::operator=(unique_lock&&): transfer ownership from
     // argument(1) to argument(0).
     guard = call->argument(0);
@@ -789,9 +815,6 @@ ConcurrencyChecker::Operation ConcurrencyChecker::classify(
     }
     return Operation::GuardMoveAssign;
   } else if (is_unique_lock_swap(name)) {
-    if (is_non_exclusive_guard_symbol(name)) {
-      return Operation::None;
-    }
     // std::unique_lock::swap(unique_lock&) or std::swap(unique_lock&, ...):
     // exchange ownership between argument(0) and argument(1).
     guard = call->argument(0);
@@ -882,7 +905,7 @@ void ConcurrencyChecker::collect_functions() {
             op == Operation::GuardRelock || op == Operation::GuardUnlock ||
             op == Operation::GuardRelease || op == Operation::GuardMove ||
             op == Operation::GuardMoveAssign || op == Operation::GuardSwap ||
-            op == Operation::ReaderGuard) {
+            op == Operation::ReaderGuard || op == Operation::GuardUnknown) {
           this->_uses_mutexes.insert(fun);
         } else if (ar::Function* callee = called_function(call)) {
           // pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_trylock...
@@ -965,6 +988,18 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           }
         }
       };
+      auto release_mutexes = [&]() {
+        // Release every possible mutex
+        for (ar::Value* mutex : mutexes) {
+          if (auto pts = this->points_to(mutex)) {
+            for (MemoryLocation* mem : *pts) {
+              current.locks.remove(mem);
+            }
+          } else {
+            current.locks = Lockset::top();
+          }
+        }
+      };
       switch (op) {
         case Operation::Lock:
         case Operation::RecursiveLock: {
@@ -977,16 +1012,20 @@ void ConcurrencyChecker::analyze_function(ar::Function* fun) {
           }
         } break;
         case Operation::Unlock: {
-          // Release every possible mutex
-          for (ar::Value* mutex : mutexes) {
-            if (auto pts = this->points_to(mutex)) {
-              for (MemoryLocation* mem : *pts) {
-                current.locks.remove(mem);
-              }
-            } else {
-              current.locks = Lockset::top();
+          release_mutexes();
+        } break;
+        case Operation::GuardUnknown: {
+          // A guard constructor whose template arguments cannot be decoded
+          // (`guard` is set), or lock() on such a guard (`guard` is null and
+          // there is no mutex). The constructed guard is bound to no mutex,
+          // and every object it is given leaves the lockset.
+          if (guard != nullptr) {
+            auto gpts = this->points_to(guard);
+            if (gpts && gpts->size() == 1) {
+              current.guard_mutexes.erase(*gpts->begin());
             }
           }
+          release_mutexes();
         } break;
         case Operation::GuardLock:
         case Operation::GuardAdopt:
