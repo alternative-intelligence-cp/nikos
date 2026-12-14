@@ -367,4 +367,26 @@ if __name__ == '__main__':
                'test-86-intra-extern-join.c (intra, extern pointer joined with a global)',
                'boa', 'unsafe', procedural='intra', opt_level='aggressive',
                line_checks=[(11, 'warning'), (12, 'warning')]))
+    # memset to zero with a length that may be 0 writes nothing for sure.
+    # Before, with a destination at offset 0, every cell of the object was
+    # set to zero: the ones the call may leave (test-87, test-88) and the
+    # ones past the length (test-89).
+    t.add(Test('test-87-memset-maybe-empty.c',
+               'test-87-memset-maybe-empty.c (memset to zero, length 0 or 8)',
+               'boa', 'unsafe',
+               line_checks=[(11, 'warning')]))
+    t.add(Test('test-88-memset-maybe-empty.ll',
+               'test-88-memset-maybe-empty.ll (llvm.memset to zero, length in [0, 8])',
+               'boa', 'unsafe',
+               function_checks=[('main', 'warning')]))
+    t.add(Test('test-89-memset-past-length.c',
+               'test-89-memset-past-length.c (memset to zero, member past the length)',
+               'boa', 'error',
+               line_checks=[(19, 'warning'), (20, 'error')]))
+    # test-90: the length is not 0, the bytes that every length covers are
+    # zero afterwards (as before).
+    t.add(Test('test-90-memset-not-empty.c',
+               'test-90-memset-not-empty.c (memset to zero, length 8 or 16)',
+               'boa', 'unsafe',
+               line_checks=[(19, 'ok'), (20, 'warning')]))
     t.run()

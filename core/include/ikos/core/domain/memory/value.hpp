@@ -2012,12 +2012,20 @@ public:
       auto zero = MachineInt::zero(size_lb.bit_width(), Unsigned);
       auto one = MachineInt(1, size_lb.bit_width(), Unsigned);
 
-      // Offsets that are updated
-      auto safe_range_lb =
-          IntInterval(dest_intv.lb(), dest_intv.lb() + (size_lb - one));
-      auto safe_range_ub =
-          IntInterval(dest_intv.ub(), dest_intv.ub() + (size_lb - one));
-      IntInterval safe_range = safe_range_lb.meet(safe_range_ub);
+      // Offsets that are updated for sure
+      //
+      // There is none if the size may be zero: the call may write nothing.
+      // (`size_lb - one` would wrap around, and for a destination at offset
+      // zero the range would cover the whole memory location.)
+      auto safe_range =
+          IntInterval::bottom(dest_intv.bit_width(), dest_intv.sign());
+      if (!size_lb.is_zero()) {
+        auto safe_range_lb =
+            IntInterval(dest_intv.lb(), dest_intv.lb() + (size_lb - one));
+        auto safe_range_ub =
+            IntInterval(dest_intv.ub(), dest_intv.ub() + (size_lb - one));
+        safe_range = safe_range_lb.meet(safe_range_ub);
+      }
 
       // Possibly updated offsets
       IntInterval unsafe_range =

@@ -92,6 +92,24 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   the storage unit. Writing the bit-fields of an uninitialized structure is
   not reported, as before.
 
+- Memory domain (`memset`, `llvm.memset`): a `memset` to zero whose length may
+  be 0 is no longer applied as a write that surely happened. The range of
+  bytes written for sure was computed from the smallest length, as
+  `[offset, offset + length - 1]`. With a smallest length of 0 the subtraction
+  wrapped around, and for a destination at offset 0 the range covered the
+  whole object. Every value kept in the object was then set to zero: the
+  values the call may leave untouched, and the values past the largest length
+  too. A later use of such a value (an index, a size) was checked as if it
+  were 0. This dates from the import of IKOS. With a length that may be 0, no
+  byte is written for sure: the values the call may reach are unknown
+  afterwards, and the others are kept. A length that is surely not 0 is
+  handled as before. New tests: `boa/test-87-memset-maybe-empty.c`,
+  `boa/test-88-memset-maybe-empty.ll`, `boa/test-89-memset-past-length.c`,
+  `boa/test-90-memset-not-empty.c`, and two cases in the memory domain unit
+  test.
+  What users see: after `memset(&x, 0, n)` where `n` may be 0, a use of `x`
+  gives the warnings of an unknown value where it was proven safe before.
+
 ### Known limitations
 
 - Pointer analysis: a store through a pointer that may be unknown changes no
@@ -105,6 +123,11 @@ LLVM 14 to LLVM 20 and extended with additional checkers.
   reported. A value that is uninitialized on some paths only may be replaced
   by its initialized value by `ikos-pp` before the analysis, and is then not
   reported.
+- `memset` to zero with a length that may be 0, or that may end inside a
+  value: the values the call may write are forgotten. They are not kept as
+  "the old value or zero", because a value that is written in part is
+  neither. A read of such a value afterwards also gives an uninitialized
+  variable warning, even if the value was initialized before the call.
 - Known and not fixed in this release, each of which can hide a fault:
   - with several entry points, each one is analyzed with every global
     variable at its initial value;
