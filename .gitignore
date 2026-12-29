@@ -74,7 +74,7 @@ __pycache__/
 
 # Root-level scratch / dev artifacts
 *.ar
-*.ll
+/*.ll
 test_*.c
 test_*.cpp
 hello.c

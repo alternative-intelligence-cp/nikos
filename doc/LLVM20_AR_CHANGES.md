@@ -59,6 +59,20 @@ types, and the analyses never rely on the size of an opaque type.
   to the basic `operator new`/`operator delete`, which the analyzer models.
 - **Variable numbering.** Since the number of statements differs, the numbers
   of the AR variables (`%1`, `$2`, ...) differ from the LLVM 14 expectations.
+- **Phi copies.** The phi nodes of a block are lowered as a parallel copy:
+  an incoming value that is itself a phi variable of the same block is first
+  copied to a fresh temporary, so swaps and rotations of loop-carried values
+  keep their meaning.
+- **getelementptr indices.** A sequential index is sign-extended (or
+  truncated) to the signed pointer-index type, as LLVM defines it: the
+  importer inserts a `bitcast`/`sext` before the `ptrshift` when the index
+  does not already have that type.
+- **freeze.** `freeze` of a defined value becomes an assignment; `freeze` of
+  `poison`/`undef` becomes a call to the `ikos.nondet.*` intrinsic, since the
+  result is an arbitrary but fixed value of the type.
+- **Vector element indices.** `extractelement` and `insertelement` accept a
+  non-constant index; the importer scales it by the element size (`umul`) to
+  the byte offset the AR statements expect.
 
 ## Regression tests of ikos-import
 
