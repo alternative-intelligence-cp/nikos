@@ -1555,6 +1555,16 @@ public:
                       offset_ic.singleton() &&
                           offset_ic.singleton()->is_zero());
 
+    // A store that writes a whole pointer keeps the pointer sets
+    // precise. Any other store may change only some bytes of a stored
+    // pointer (or assemble bytes a pointer load could read), so the
+    // offsets of the written locations' sets are forgotten below
+    // (upstream IKOS #345).
+    const uint64_t ptr_bit_width = offset_ic.bit_width();
+    const bool full_pointer_store =
+        (rhs.is_memory_location() || rhs.is_pointer_var() || rhs.is_null()) &&
+        size.fits< uint64_t >() && size.to< uint64_t >() * 8 == ptr_bit_width;
+
     if (offset_ic.singleton()) {
       // The offset has one possible value.
       //
@@ -1603,6 +1613,20 @@ public:
     // Update pointer sets
     //
 
+    if (!full_pointer_store) {
+      // Partial or non-pointer write: forget the offsets of the sets of
+      // the written locations. (Storing the undefined constant is the
+      // internal initialization idiom of allocate_memory: it writes no
+      // concrete bytes, and reads of the location are reported as
+      // uninitialized, so it is exempt.)
+      if (!rhs.is_undefined()) {
+        for (MemoryLocationRef addr : addrs) {
+          this->mem_widen_pointer_offsets(addr, ptr_bit_width);
+        }
+      }
+      return;
+    }
+
     auto rhs_ptr = PointerAbsValueT::bottom(1, Unsigned);
     if (rhs.is_memory_location()) {
       rhs_ptr =
@@ -1614,7 +1638,8 @@ public:
     } else if (rhs.is_pointer_var()) {
       rhs_ptr = this->_scalar.pointer_to_pointer(rhs.var());
     } else {
-      // Right hand side is not a pointer, nothing else to do
+      // Storing a whole null pointer: the scalar cell carries the value,
+      // nothing is added to the sets
       return;
     }
 
@@ -1909,6 +1934,31 @@ public:
     // Update pointer sets
     //
 
+    // The destination may only inherit the source pointer offsets if
+    // the copy is verbatim for whole pointers: known size, a multiple
+    // of the pointer size, and source and destination offsets congruent
+    // modulo the pointer size. Any partial copy mixes bytes of
+    // different stored values, and a pointer read back from the
+    // destination has none of the source offsets (upstream IKOS #345).
+    bool verbatim_pointers = false;
+    if (src_intv.singleton() && dest_intv.singleton() &&
+        size_intv.singleton()) {
+      const uint64_t ptr_bit_width = src_intv.bit_width();
+      const MachineInt sz = *size_intv.singleton();
+      const MachineInt src_off = *src_intv.singleton();
+      const MachineInt dest_off = *dest_intv.singleton();
+      if (ptr_bit_width % 8 == 0 && ptr_bit_width > 0 &&
+          sz.fits< uint64_t >() && src_off.fits< uint64_t >() &&
+          dest_off.fits< uint64_t >()) {
+        const uint64_t ptr_bytes = ptr_bit_width / 8;
+        const uint64_t s = src_off.to< uint64_t >();
+        const uint64_t d = dest_off.to< uint64_t >();
+        const uint64_t diff = (d >= s) ? (d - s) : (s - d);
+        verbatim_pointers = (sz.to< uint64_t >() % ptr_bytes == 0) &&
+                            (diff % ptr_bytes == 0);
+      }
+    }
+
     // Collect source pointer sets
     auto src_pointer_set = PointerSetT::bottom(src_intv.bit_width(), Unsigned);
     if (src_addrs.is_top()) {
@@ -1920,11 +1970,24 @@ public:
       }
     }
 
-    // Update destination pointer sets
+    // Update destination pointer sets. A non-verbatim copy keeps the
+    // pointed-to locations of both sides but loses the offsets: the
+    // destination bytes are a mix of the old destination bytes and the
+    // copied source bytes.
+    if (!verbatim_pointers) {
+      src_pointer_set = PointerSetT(
+          src_pointer_set.points_to(),
+          IntInterval::top(src_intv.bit_width(), Unsigned));
+    }
     for (MemoryLocationRef addr : dest_addrs) {
       PointerSetT dest_pointer_set =
           this->_pointer_sets.get(addr, src_intv.bit_width(), Unsigned);
       dest_pointer_set.join_with(src_pointer_set);
+      if (!verbatim_pointers) {
+        dest_pointer_set = PointerSetT(
+            dest_pointer_set.points_to(),
+            IntInterval::top(src_intv.bit_width(), Unsigned));
+      }
       this->_pointer_sets.set(addr, dest_pointer_set);
     }
   }
@@ -1972,7 +2035,7 @@ public:
     }
 
     if (addrs.is_top()) {
-      this->mem_forget_cells(); // Very conservative, but sound
+      this->mem_forget_all(); // Very conservative, but sound
       return;
     }
 
@@ -2005,6 +2068,11 @@ public:
     if (size_intv.ub().is_zero()) {
       return; // Does nothing
     }
+
+    // The written bytes replace whatever was stored, pointer bytes
+    // included: the offsets of the written locations' pointer sets are
+    // forgotten at the end of this function (upstream IKOS #345).
+    const uint64_t ptr_bit_width = dest_intv.bit_width();
 
     if (value_intv.is_zero()) {
       // Memory set to zero
@@ -2065,7 +2133,9 @@ public:
       }
     }
 
-    // Nothing to do for pointer sets
+    for (MemoryLocationRef addr : addrs) {
+      this->mem_widen_pointer_offsets(addr, ptr_bit_width);
+    }
   }
 
 private:
@@ -2150,6 +2220,29 @@ private:
   /// \brief Forget the pointer set for the given memory location
   void mem_forget_pointer_set(MemoryLocationRef addr) {
     this->_pointer_sets.forget(addr);
+  }
+
+  /// \brief Forget the offsets of the pointer set of `addr`, keeping
+  /// the pointed-to locations
+  ///
+  /// Pointer sets are kept per memory location: the set of a location
+  /// claims to contain every pointer value that a load from the
+  /// location can produce. A write that is not a whole-pointer store
+  /// may change only some bytes of a stored pointer, so the value read
+  /// back may point anywhere in the same locations, at any offset
+  /// (upstream IKOS #345). Forgetting the whole set instead would make
+  /// the loaded pointer unknown, and the engine ignores accesses
+  /// through unknown pointers, which hides the effect of the write.
+  void mem_widen_pointer_offsets(MemoryLocationRef addr,
+                                 uint64_t ptr_bit_width) {
+    PointerSetT set = this->_pointer_sets.get(addr, ptr_bit_width, Unsigned);
+    if (set.is_bottom() || set.is_top()) {
+      return;
+    }
+    this->_pointer_sets.set(addr,
+                            PointerSetT(set.points_to(),
+                                        IntInterval::top(ptr_bit_width,
+                                                         Unsigned)));
   }
 
 public:

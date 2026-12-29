@@ -43,7 +43,12 @@ bool MoveChecker::is_move_operation(ar::Function* fun) {
 void MoveChecker::check(ar::Statement* stmt,
                         const value::AbstractDomain& inv,
                         CallContext* call_context) {
-  if (inv.is_normal_flow_bottom()) {
+  // Dereferences are also examined on an unreachable path: the path may
+  // be unreachable only because an accessor asserted that the loaded
+  // (null) pointer is non-null. The record_* helpers below return early
+  // on a bottom invariant by themselves.
+  if (inv.is_normal_flow_bottom() && !isa< ar::Load >(stmt) &&
+      !isa< ar::Store >(stmt)) {
     return; // Unreachable
   }
 
@@ -169,6 +174,105 @@ void MoveChecker::record_return(ar::ReturnValue* ret,
   }
 }
 
+void MoveChecker::build_index() {
+  if (this->_index_built) {
+    return;
+  }
+  this->_index_built = true;
+
+  for (auto it = _ctx.bundle->function_begin(),
+            et = _ctx.bundle->function_end();
+       it != et;
+       ++it) {
+    ar::Function* fun = *it;
+    if (!fun->is_definition()) {
+      continue;
+    }
+    for (ar::BasicBlock* bb : *fun->body()) {
+      for (ar::Statement* stmt : *bb) {
+        if (stmt->has_result()) {
+          if (auto result =
+                  dyn_cast< ar::InternalVariable >(stmt->result())) {
+            this->_defs.insert_or_assign(
+                _ctx.var_factory->get_internal(result), stmt);
+          }
+        }
+        if (auto ret = dyn_cast< ar::ReturnValue >(stmt)) {
+          if (ret->has_operand()) {
+            if (auto operand =
+                    dyn_cast< ar::InternalVariable >(ret->operand())) {
+              this->_returns[fun].push_back(
+                  _ctx.var_factory->get_internal(operand));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+bool MoveChecker::resolve_loaded(Variable* var,
+                                 PointsToSet& out,
+                                 std::unordered_set< Variable* >& visited) {
+  auto it = this->_loaded_from_moved.find(var);
+  if (it != this->_loaded_from_moved.end()) {
+    out = it->second;
+    return true;
+  }
+  if (this->_moved_from.empty() || !visited.insert(var).second) {
+    return false;
+  }
+
+  this->build_index();
+  auto dit = this->_defs.find(var);
+  if (dit == this->_defs.end()) {
+    return false;
+  }
+  ar::Statement* def = dit->second;
+
+  out = PointsToSet::empty();
+  bool found = false;
+  auto absorb_value = [&](ar::Value* value) {
+    auto iv = dyn_cast_or_null< ar::InternalVariable >(value);
+    if (iv == nullptr) {
+      return;
+    }
+    PointsToSet sub = PointsToSet::empty();
+    if (this->resolve_loaded(_ctx.var_factory->get_internal(iv),
+                             sub,
+                             visited)) {
+      out.join_with(sub);
+      found = true;
+    }
+  };
+
+  if (auto call = dyn_cast< ar::CallBase >(def)) {
+    if (auto cst = dyn_cast< ar::FunctionPointerConstant >(call->called())) {
+      auto rit = this->_returns.find(cst->function());
+      if (rit != this->_returns.end()) {
+        for (Variable* returned : rit->second) {
+          PointsToSet sub = PointsToSet::empty();
+          if (this->resolve_loaded(returned, sub, visited)) {
+            out.join_with(sub);
+            found = true;
+          }
+        }
+      }
+    }
+  } else if (auto assign = dyn_cast< ar::Assignment >(def)) {
+    absorb_value(assign->operand());
+  } else if (auto unary = dyn_cast< ar::UnaryOperation >(def)) {
+    absorb_value(unary->operand());
+  } else if (auto shift = dyn_cast< ar::PointerShift >(def)) {
+    absorb_value(shift->pointer());
+  }
+
+  if (found) {
+    this->_loaded_from_moved.insert_or_assign(var, out);
+  }
+  return found;
+}
+
 void MoveChecker::check_dereference(ar::Statement* stmt,
                                     ar::Value* pointer,
                                     bool is_write,
@@ -181,11 +285,24 @@ void MoveChecker::check_dereference(ar::Statement* stmt,
   Variable* var = _ctx.var_factory->get_internal(iv);
   auto it = this->_loaded_from_moved.find(var);
   if (it == this->_loaded_from_moved.end()) {
-    return; // Not loaded from a moved-from object
+    // The execution-order propagation may have missed this variable
+    // (e.g, an accessor return that is unreachable when the pointer is
+    // null): walk its definition back to a recorded load instead.
+    PointsToSet moved = PointsToSet::empty();
+    std::unordered_set< Variable* > visited;
+    if (!this->resolve_loaded(var, moved, visited)) {
+      return; // Not loaded from a moved-from object
+    }
+    it = this->_loaded_from_moved.find(var);
+    ikos_assert(it != this->_loaded_from_moved.end());
   }
 
   Result result;
-  if (inv.normal().nullity_is_null(var)) {
+  if (inv.is_normal_flow_bottom()) {
+    // Unreachable here, for instance because an accessor asserted that
+    // the loaded pointer is non-null: the assertion is the guard
+    result = Result::Warning;
+  } else if (inv.normal().nullity_is_null(var)) {
     result = Result::Error;
   } else if (inv.normal().nullity_is_non_null(var)) {
     result = Result::Ok;

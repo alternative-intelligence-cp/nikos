@@ -1869,12 +1869,12 @@ public:
   ///
   /// Unlike most statements, this accepts undefined aggregate operands
   void exec(ar::InsertElement* s) override {
-    if (s->offset()->is_undefined_constant() ||
-        s->element()->is_undefined_constant()) {
-      this->_inv.set_normal_flow_to_bottom();
-      return;
-    }
-
+    // Inserting an undefined (`undef`/`poison`) element is defined in LLVM:
+    // only the inserted lane is undefined. It must not end the path, or
+    // every statement after the insert goes unchecked (upstream IKOS #348).
+    // The lane is forgotten below, like any other unknown value. An
+    // undefined offset makes every lane possibly overwritten, so the whole
+    // result is forgotten.
     this->init_global_operands(s);
 
     const AggregateLit& lhs = this->_lit_factory.get_aggregate(s->result());
@@ -1887,6 +1887,12 @@ public:
 
     // First, copy the aggregate value
     this->mem_write_aggregate(lhs_ptr, rhs);
+
+    if (s->offset()->is_undefined_constant()) {
+      // The overwritten lane is unknown: forget the whole result
+      this->_inv.normal().mem_forget_reachable(lhs_ptr);
+      return;
+    }
 
     // Then, insert the element
     Variable* write_ptr =
@@ -1907,7 +1913,10 @@ public:
                    this->_data_layout.pointers.bit_width,
                    Unsigned);
 
-    if (element.is_scalar()) {
+    if (s->element()->is_undefined_constant()) {
+      // The inserted lane is unknown, the other lanes keep their value
+      this->_inv.normal().mem_forget_reachable(write_ptr, size);
+    } else if (element.is_scalar()) {
       this->_inv.normal().mem_write(write_ptr, element.scalar(), size);
     } else if (element.is_aggregate()) {
       this->mem_write_aggregate(write_ptr, element.aggregate());
@@ -1921,11 +1930,11 @@ public:
 
   /// \brief Execute a ShuffleVector statement
   void exec(ar::ShuffleVector* s) override {
-    if (s->has_undefined_constant_operand()) {
-      this->_inv.set_normal_flow_to_bottom();
-      return;
-    }
-
+    // A `poison`/`undef` operand is LLVM's canonical form of a
+    // single-source shuffle: its lanes may be unselected, and a lane that
+    // does select an undefined element is simply unknown. Ending the path
+    // here would leave every later statement unchecked (upstream
+    // IKOS #347), so fall through to the unknown-result path below.
     this->init_global_operands(s);
 
     const AggregateLit& lhs = this->_lit_factory.get_aggregate(s->result());

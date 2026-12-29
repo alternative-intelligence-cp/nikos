@@ -13,6 +13,7 @@
 
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <ikos/analyzer/analysis/memory_location.hpp>
 #include <ikos/analyzer/analysis/pointer/value.hpp>
@@ -39,7 +40,12 @@ namespace analyzer {
 ///
 /// Limitation: the checker cannot see moves performed by unknown functions,
 /// and only reports dereferences (loads and stores), not calls passing the
-/// null pointer to a library function.
+/// null pointer to a library function. If the standard library asserts on a
+/// moved-from dereference (libstdc++ assertions, enabled by default in
+/// unoptimized builds), the accessor aborts before the dereference, which
+/// is then unreachable: the checker reports it as a possible use after move
+/// (a warning) rather than an error, since the assertion is the guard that
+/// makes the path unreachable.
 class MoveChecker final : public Checker {
 private:
   using PointsToSet = core::PointsToSet< MemoryLocation* >;
@@ -50,6 +56,15 @@ private:
 
   /// \brief Pointers loaded from a moved-from object, and the object locations
   std::unordered_map< Variable*, PointsToSet > _loaded_from_moved;
+
+  /// \brief Defining statement of each variable, built on demand
+  std::unordered_map< Variable*, ar::Statement* > _defs;
+
+  /// \brief Returned variables of each function, built on demand
+  std::unordered_map< ar::Function*, std::vector< Variable* > > _returns;
+
+  /// \brief Whether _defs and _returns have been built
+  bool _index_built = false;
 
 public:
   /// \brief Constructor
@@ -81,6 +96,21 @@ private:
   /// \brief Record the result of the call, if the callee returns a pointer
   /// loaded from a moved-from object (e.g, std::unique_ptr::operator*)
   void record_return(ar::ReturnValue* ret, CallContext* call_context);
+
+  /// \brief Build the variable definition and function return indexes
+  void build_index();
+
+  /// \brief Resolve, by walking defining statements, whether the given
+  /// variable holds a pointer loaded from a moved-from object
+  ///
+  /// The record_* methods propagate the information while statements are
+  /// checked in execution order, but that misses chains whose return is
+  /// unreachable in the moved-from context (for instance a standard
+  /// library assertion in the accessor). This walks assignments, casts,
+  /// shifts and call returns back to a recorded load instead.
+  bool resolve_loaded(Variable* var,
+                      PointsToSet& out,
+                      std::unordered_set< Variable* >& visited);
 
   /// \brief Check a dereference of the given pointer
   void check_dereference(ar::Statement* stmt,
