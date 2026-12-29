@@ -356,7 +356,7 @@ std::string repr(llvm::Type* type, TypeSet seen) {
     } else {
       throw FrontendError("unsupported llvm floating point type");
     }
-  } else if (auto ptr_type = llvm::dyn_cast< llvm::PointerType >(type)) {
+  } else if (llvm::isa< llvm::PointerType >(type)) {
     return "ptr";
   } else if (auto array_type = llvm::dyn_cast< llvm::ArrayType >(type)) {
     return repr(array_type->getElementType(), seen) + "[" +
@@ -948,12 +948,51 @@ ReprResult repr(llvm::Value* value, ValueSet seen) {
       r += repr(insertvalue->getInsertedValueOperand(), seen).str;
       r += ']';
       return ReprResult{r};
+    } else if (auto extractelement =
+                   llvm::dyn_cast< llvm::ExtractElementInst >(inst)) {
+      std::string r;
+      r += detail::add_parentheses(
+          repr(extractelement->getVectorOperand(), seen).str);
+      r += '[';
+      r += repr(extractelement->getIndexOperand(), seen).str;
+      r += ']';
+      return ReprResult{r};
+    } else if (auto insertelement =
+                   llvm::dyn_cast< llvm::InsertElementInst >(inst)) {
+      std::string r;
+      r += detail::add_parentheses(
+          repr(insertelement->getOperand(0), seen).str);
+      r += '[';
+      r += repr(insertelement->getOperand(2), seen).str;
+      r += ": ";
+      r += repr(insertelement->getOperand(1), seen).str;
+      r += ']';
+      return ReprResult{r};
+    } else if (auto shufflevector =
+                   llvm::dyn_cast< llvm::ShuffleVectorInst >(inst)) {
+      std::string r = "shufflevector(";
+      r += repr(shufflevector->getOperand(0), seen).str;
+      r += ", ";
+      r += repr(shufflevector->getOperand(1), seen).str;
+      r += ", <";
+      // The mask is not an operand: it is stored in the instruction
+      llvm::ArrayRef< int > mask = shufflevector->getShuffleMask();
+      for (std::size_t i = 0; i < mask.size(); i++) {
+        if (i != 0) {
+          r += ", ";
+        }
+        r += (mask[i] == llvm::PoisonMaskElem)
+                 ? "poison"
+                 : std::to_string(mask[i]);
+      }
+      r += ">)";
+      return ReprResult{r};
     } else if (llvm::isa< llvm::LandingPadInst >(inst)) {
       return ReprResult{"__current_exception"};
     } else {
-      std::ostringstream buf;
-      buf << "unsupported llvm instruction: " << inst->getOpcodeName();
-      throw FrontendError(buf.str());
+      // This is only the operand text stored with a check: degrading it
+      // must never abort the analysis.
+      return ReprResult{"<" + std::string(inst->getOpcodeName()) + ">"};
     }
   }
 

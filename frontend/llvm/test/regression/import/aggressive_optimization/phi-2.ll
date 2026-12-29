@@ -132,15 +132,18 @@ define i32 @main(i32, i8**) local_unnamed_addr #0 !dbg !8 {
 ; CHECK:   %14 uilt 9
 ; CHECK:   ui32 %15 = bitcast %.0
 ; CHECK:   ui64 %16 = zext %15
-; CHECK:   si32* %17 = ptrshift $3, 3612 * 0, 1 * 12, 360 * %7, 36 * %11, 4 * %16
-; CHECK:   store %17, %1, align 4
-; CHECK:   si32 %18 = %.0 sadd.nw 1
-; CHECK:   si32 %.0 = %18
+; CHECK:   si64 %17 = bitcast %7
+; CHECK:   si64 %18 = bitcast %11
+; CHECK:   si64 %19 = bitcast %16
+; CHECK:   si32* %20 = ptrshift $3, 3612 * 0, 1 * 12, 360 * %17, 36 * %18, 4 * %19
+; CHECK:   store %20, %1, align 4
+; CHECK:   si32 %21 = %.0 sadd.nw 1
+; CHECK:   si32 %.0 = %21
 ; CHECK: }
 ; CHECK: #10 predecessors={#.preheader3} successors={#.preheader4} {
 ; CHECK:   %14 uige 9
-; CHECK:   si32 %19 = %.01 sadd.nw 1
-; CHECK:   si32 %.01 = %19
+; CHECK:   si32 %22 = %.01 sadd.nw 1
+; CHECK:   si32 %.01 = %22
 ; CHECK: }
 ; CHECK: }
 

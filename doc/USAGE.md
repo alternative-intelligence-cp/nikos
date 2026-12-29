@@ -191,7 +191,10 @@ Notes on the checkers added by NIKOS:
   operator; a moved-from object is marked as a whole, and reading a pointer
   from it and dereferencing it is reported as an error when the pointer is
   null, and as a warning when it may be null. Reassigning the object clears
-  the mark.
+  the mark. If the standard library asserts on the dereference (libstdc++
+  assertions, enabled by default in unoptimized builds), the accessor aborts
+  before the dereference, which is then unreachable and reported as a
+  warning only.
 
 ## Taint analysis configuration
 

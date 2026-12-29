@@ -47,10 +47,11 @@ define i32 @main(i32, i8**) local_unnamed_addr #0 !dbg !8 {
 ; CHECK:   %4 uilt 10
 ; CHECK:   ui32 %5 = bitcast %.0
 ; CHECK:   ui64 %6 = zext %5
-; CHECK:   si32* %7 = ptrshift $3, 40 * 0, 4 * %6
-; CHECK:   store %7, %.0, align 4
-; CHECK:   si32 %8 = %.0 sadd.nw 1
-; CHECK:   si32 %.0 = %8
+; CHECK:   si64 %7 = bitcast %6
+; CHECK:   si32* %8 = ptrshift $3, 40 * 0, 4 * %7
+; CHECK:   store %8, %.0, align 4
+; CHECK:   si32 %9 = %.0 sadd.nw 1
+; CHECK:   si32 %.0 = %9
 ; CHECK: }
 ; CHECK: #4 !exit predecessors={#2} {
 ; CHECK:   %4 uige 10

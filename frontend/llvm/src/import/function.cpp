@@ -194,10 +194,24 @@ void FunctionImporter::translate_phi_nodes() {
 
 void FunctionImporter::translate_phi_nodes(
     BasicBlockTranslation* bb_translation, llvm::BasicBlock* bb) {
+  llvm::SmallVector< llvm::PHINode*, 4 > phis;
   for (llvm::Instruction& inst : *bb) {
     if (auto phi = llvm::dyn_cast< llvm::PHINode >(&inst)) {
-      this->translate_phi_late(bb_translation, phi);
+      phis.push_back(phi);
     }
+  }
+  if (phis.empty()) {
+    return;
+  }
+
+  // Lower the copies predecessor by predecessor, as parallel copies
+  llvm::SmallPtrSet< llvm::BasicBlock*, 4 > seen;
+  for (unsigned i = 0; i < phis.front()->getNumIncomingValues(); i++) {
+    llvm::BasicBlock* llvm_pred = phis.front()->getIncomingBlock(i);
+    if (!seen.insert(llvm_pred).second) {
+      continue; // Duplicate edge from the same predecessor
+    }
+    this->translate_phi_copies(bb_translation, llvm_pred, phis);
   }
 }
 
@@ -377,6 +391,8 @@ void FunctionImporter::translate_instruction(
   } else if (llvm::isa< llvm::SwitchInst >(inst)) {
     // The preprocessor should use the -lowerswitch pass
     throw ImportError("llvm switch instructions are not supported");
+  } else if (auto freeze = llvm::dyn_cast< llvm::FreezeInst >(inst)) {
+    this->translate_freeze(bb_translation, freeze);
   } else if (inst->getOpcode() == llvm::Instruction::FNeg) {
     auto* binary_inst =
         llvm::BinaryOperator::Create(llvm::BinaryOperator::FSub,
@@ -993,6 +1009,9 @@ void FunctionImporter::translate_getelementptr(
               : nullptr;
       ar::Value* ar_op =
           this->translate_value(bb_translation, op, op_preferred_type);
+      // LLVM sign-extends sequential indices to the index width (see
+      // sign_extend_gep_index). Constants already carry a signed type.
+      ar_op = this->sign_extend_gep_index(bb_translation, ar_op);
       terms.emplace_back(ar::MachineInt(size,
                                         size_type->bit_width(),
                                         size_type->sign()),
@@ -1004,6 +1023,59 @@ void FunctionImporter::translate_getelementptr(
   auto stmt = ar::PointerShift::create(var, pointer, terms);
   stmt->set_frontend< llvm::Value >(gep);
   bb_translation->add_statement(std::move(stmt));
+}
+
+/// \brief Forward declaration (defined with the phi translation below)
+static bool is_valid_bitcast(ar::Type* from, ar::Type* to);
+
+/// \brief Return true if the IkosNonDet intrinsic supports the given type
+/// (see template_type_name in ar: primitives and pointers to them)
+static bool is_nondet_supported(ar::Type* type) {
+  while (type->is_pointer()) {
+    type = ar::cast< ar::PointerType >(type)->pointee();
+  }
+  return type->is_primitive();
+}
+
+void FunctionImporter::translate_freeze(BasicBlockTranslation* bb_translation,
+                                        llvm::FreezeInst* freeze) {
+  // Translate result variable
+  ar::InternalVariable* var =
+      ar::InternalVariable::create(this->_body, this->infer_type(freeze));
+  this->mark_variable_mapping(freeze, var);
+
+  llvm::Value* operand = freeze->getOperand(0);
+
+  if (llvm::isa< llvm::UndefValue >(operand)) {
+    // freeze poison/undef is an arbitrary but fixed value of the type:
+    // lower it to a nondet call
+    if (!is_nondet_supported(var->type())) {
+      throw ImportError("unsupported llvm freeze of an undefined aggregate");
+    }
+    ar::Function* fun = this->_bundle->intrinsic_function(
+        ar::Intrinsic::IkosNonDet, var->type());
+    auto stmt = ar::Call::create(var, fun->pointer(), {});
+    stmt->set_frontend< llvm::Value >(freeze);
+    bb_translation->add_statement(std::move(stmt));
+    return;
+  }
+
+  // A defined operand is returned unchanged
+  ar::Value* ar_operand =
+      this->translate_value(bb_translation, operand, nullptr);
+  if (ar_operand->type() == var->type()) {
+    auto stmt = ar::Assignment::create(var, ar_operand);
+    stmt->set_frontend< llvm::Value >(freeze);
+    bb_translation->add_statement(std::move(stmt));
+  } else if (is_valid_bitcast(ar_operand->type(), var->type())) {
+    auto stmt = ar::UnaryOperation::create(ar::UnaryOperation::Bitcast,
+                                           var,
+                                           ar_operand);
+    stmt->set_frontend< llvm::Value >(freeze);
+    bb_translation->add_statement(std::move(stmt));
+  } else {
+    throw ImportError("invalid ar bitcast for llvm freeze instruction");
+  }
 }
 
 /// \brief Return the signedness of an instruction, based on nsw and nuw flags
@@ -1491,7 +1563,7 @@ void FunctionImporter::translate_phi(BasicBlockTranslation* /*bb_translation*/,
   this->mark_variable_mapping(phi, var);
 
   // We will add the assignments later,
-  // in translate_phi_late, called by translate_phi_nodes().
+  // in translate_phi_copies, called by translate_phi_nodes().
 }
 
 static bool is_valid_bitcast(ar::Type* from, ar::Type* to) {
@@ -1511,20 +1583,35 @@ static bool is_valid_bitcast(ar::Type* from, ar::Type* to) {
           from->primitive_bit_width() == to->primitive_bit_width());
 }
 
-void FunctionImporter::translate_phi_late(BasicBlockTranslation* bb_translation,
-                                          llvm::PHINode* phi) {
-  auto result = ar::cast< ar::InternalVariable >(this->_variables[phi]);
+void FunctionImporter::translate_phi_copies(
+    BasicBlockTranslation* bb_translation,
+    llvm::BasicBlock* llvm_pred,
+    const llvm::SmallVectorImpl< llvm::PHINode* >& phis) {
+  // Create an ar::BasicBlock
+  ar::BasicBlock* ar_bb = bb_translation->input_basic_block(llvm_pred);
 
-  for (unsigned i = 0; i < phi->getNumIncomingValues(); i++) {
-    llvm::Value* llvm_value = phi->getIncomingValue(i);
-    llvm::BasicBlock* llvm_bb = phi->getIncomingBlock(i);
+  // One copy per phi: (phi, result variable, translated incoming value)
+  struct Copy {
+    llvm::PHINode* phi;
+    ar::InternalVariable* result;
+    ar::Value* value;
+    ar::Value* source; // `value`, or a temporary holding it (see below)
+  };
+  llvm::SmallVector< Copy, 4 > copies;
 
-    // Create an ar::BasicBlock
-    ar::BasicBlock* ar_bb = bb_translation->input_basic_block(llvm_bb);
+  // Phi variables written by this group. Reading one of them after an
+  // earlier copy overwrote it would give the new value instead of the
+  // value on entry to the predecessor, so those copies go through a
+  // temporary first (parallel copy lowering).
+  llvm::SmallPtrSet< ar::Value*, 4 > results;
+
+  for (llvm::PHINode* phi : phis) {
+    auto result = ar::cast< ar::InternalVariable >(this->_variables[phi]);
+    results.insert(result);
 
     // Translate the incoming value
+    llvm::Value* llvm_value = phi->getIncomingValueForBlock(llvm_pred);
     ar::Value* ar_value = nullptr;
-
     if (llvm::isa< llvm::Constant >(llvm_value) &&
         !llvm::isa< llvm::GlobalValue >(llvm_value)) {
       ar_value =
@@ -1532,18 +1619,34 @@ void FunctionImporter::translate_phi_late(BasicBlockTranslation* bb_translation,
     } else {
       ar_value = this->translate_value(bb_translation, llvm_value, nullptr);
     }
+    copies.push_back({phi, result, ar_value, ar_value});
+  }
 
-    if (ar_value->type() == result->type()) {
+  // First, save every incoming value that a copy of this group overwrites
+  for (Copy& copy : copies) {
+    if (results.count(copy.value) == 0) {
+      continue;
+    }
+    auto tmp = ar::InternalVariable::create(this->_body, copy.value->type());
+    auto stmt = ar::Assignment::create(tmp, copy.value);
+    stmt->set_frontend< llvm::Value >(copy.phi);
+    ar_bb->push_back(std::move(stmt));
+    copy.source = tmp;
+  }
+
+  // Then, assign the phi variables
+  for (const Copy& copy : copies) {
+    if (copy.source->type() == copy.result->type()) {
       // Use an assignment
-      auto stmt = ar::Assignment::create(result, ar_value);
-      stmt->set_frontend< llvm::Value >(phi);
+      auto stmt = ar::Assignment::create(copy.result, copy.source);
+      stmt->set_frontend< llvm::Value >(copy.phi);
       ar_bb->push_back(std::move(stmt));
-    } else if (is_valid_bitcast(ar_value->type(), result->type())) {
+    } else if (is_valid_bitcast(copy.source->type(), copy.result->type())) {
       // Use a bitcast
       auto stmt = ar::UnaryOperation::create(ar::UnaryOperation::Bitcast,
-                                             result,
-                                             ar_value);
-      stmt->set_frontend< llvm::Value >(phi);
+                                             copy.result,
+                                             copy.source);
+      stmt->set_frontend< llvm::Value >(copy.phi);
       ar_bb->push_back(std::move(stmt));
     } else {
       throw ImportError("invalid ar bitcast for llvm phi instruction");
@@ -1643,6 +1746,45 @@ ar::IntegerConstant* FunctionImporter::translate_indexes(
                                                  size_type->sign()));
 }
 
+ar::Value* FunctionImporter::translate_element_offset(
+    BasicBlockTranslation* bb_translation,
+    llvm::Value* index,
+    llvm::Type* element_type,
+    llvm::Value* frontend) {
+  auto size_type = ar::IntegerType::size_type(this->_bundle);
+  ar::ZNumber element_size(
+      this->_llvm_data_layout.getTypeAllocSize(element_type).getFixedValue());
+
+  if (auto cst = llvm::dyn_cast< llvm::ConstantInt >(index)) {
+    ar::ZNumber offset_value = cst->getZExtValue() * element_size;
+    return ar::IntegerConstant::get(this->_context,
+                                    size_type,
+                                    ar::MachineInt(offset_value,
+                                                   size_type->bit_width(),
+                                                   size_type->sign()));
+  }
+
+  ar::Value* index_value =
+      this->translate_cast_integer_value(bb_translation, index, size_type);
+  if (element_size == 1) {
+    return index_value;
+  }
+
+  auto offset_var = ar::InternalVariable::create(this->_body, size_type);
+  auto factor = ar::IntegerConstant::get(this->_context,
+                                         size_type,
+                                         ar::MachineInt(element_size,
+                                                        size_type->bit_width(),
+                                                        size_type->sign()));
+  auto stmt = ar::BinaryOperation::create(ar::BinaryOperation::UMul,
+                                          offset_var,
+                                          index_value,
+                                          factor);
+  stmt->set_frontend< llvm::Value >(frontend);
+  bb_translation->add_statement(std::move(stmt));
+  return offset_var;
+}
+
 void FunctionImporter::translate_extractelement(
     BasicBlockTranslation* bb_translation, llvm::ExtractElementInst* inst) {
   // Translate result variable
@@ -1655,21 +1797,11 @@ void FunctionImporter::translate_extractelement(
       this->translate_value(bb_translation, inst->getVectorOperand(), nullptr);
 
   // Translate offset
-  auto index = llvm::dyn_cast< llvm::ConstantInt >(inst->getIndexOperand());
-  if (index == nullptr) {
-    throw ImportError("unsupported operand to llvm extractelement");
-  }
-  auto size_type = ar::IntegerType::size_type(this->_bundle);
-  ar::ZNumber element_size(
-      this->_llvm_data_layout
-          .getTypeAllocSize(inst->getVectorOperandType()->getElementType())
-          .getFixedValue());
-  ar::ZNumber offset_value = index->getZExtValue() * element_size;
-  auto offset = ar::IntegerConstant::get(this->_context,
-                                         size_type,
-                                         ar::MachineInt(offset_value,
-                                                        size_type->bit_width(),
-                                                        size_type->sign()));
+  ar::Value* offset = this->translate_element_offset(
+      bb_translation,
+      inst->getIndexOperand(),
+      inst->getVectorOperandType()->getElementType(),
+      inst);
 
   // Create statement
   auto stmt = ar::ExtractElement::create(var, aggregate, offset);
@@ -1689,21 +1821,11 @@ void FunctionImporter::translate_insertelement(
       this->translate_value(bb_translation, inst->getOperand(0), nullptr);
 
   // Translate offset
-  auto index = llvm::dyn_cast< llvm::ConstantInt >(inst->getOperand(2));
-  if (index == nullptr) {
-    throw ImportError("unsupported operand to llvm insertelement");
-  }
-  auto size_type = ar::IntegerType::size_type(this->_bundle);
-  ar::ZNumber element_size(
-      this->_llvm_data_layout
-          .getTypeAllocSize(inst->getType()->getElementType())
-          .getFixedValue());
-  ar::ZNumber offset_value = index->getZExtValue() * element_size;
-  auto offset = ar::IntegerConstant::get(this->_context,
-                                         size_type,
-                                         ar::MachineInt(offset_value,
-                                                        size_type->bit_width(),
-                                                        size_type->sign()));
+  ar::Value* offset = this->translate_element_offset(bb_translation,
+                                                     inst->getOperand(2),
+                                                     inst->getType()
+                                                         ->getElementType(),
+                                                     inst);
 
   // Translate element
   ar::Value* element =
@@ -1934,6 +2056,50 @@ ar::InternalVariable* FunctionImporter::add_integer_casts(
   }
 
   return ar::cast< ar::InternalVariable >(cur_var);
+}
+
+ar::Value* FunctionImporter::sign_extend_gep_index(
+    BasicBlockTranslation* bb_translation, ar::Value* value) {
+  auto var = ar::dyn_cast< ar::Variable >(value);
+  if (var == nullptr) {
+    return value; // Constant: already translated with a signed type
+  }
+  auto type = ar::dyn_cast< ar::IntegerType >(var->type());
+  if (type == nullptr) {
+    return value;
+  }
+
+  auto ssize_type = ar::IntegerType::ssize_type(this->_bundle);
+  if (type == ssize_type) {
+    return value;
+  }
+
+  ar::Value* cur = value;
+  ar::IntegerType* cur_type = type;
+
+  // Read the bits as signed, as LLVM does for getelementptr indices
+  if (!cur_type->is_signed()) {
+    auto signed_type = ar::IntegerType::get(this->_context,
+                                            cur_type->bit_width(),
+                                            ar::Signed);
+    cur = this->add_bitcast(bb_translation, var, signed_type);
+    cur_type = signed_type;
+  }
+
+  // Extend or truncate to the index width
+  if (cur_type->bit_width() != ssize_type->bit_width()) {
+    auto res_var = ar::InternalVariable::create(this->_body, ssize_type);
+    res_var->set_frontend(*var);
+    auto op = cur_type->bit_width() < ssize_type->bit_width()
+                  ? ar::UnaryOperation::SExt
+                  : ar::UnaryOperation::STrunc;
+    auto stmt = ar::UnaryOperation::create(op, res_var, cur);
+    stmt->set_frontend(*var);
+    bb_translation->add_statement(std::move(stmt));
+    cur = res_var;
+  }
+
+  return cur;
 }
 
 ar::Type* FunctionImporter::infer_type(llvm::Value* value) {

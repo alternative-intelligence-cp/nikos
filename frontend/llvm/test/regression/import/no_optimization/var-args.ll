@@ -189,54 +189,56 @@ define void @PrintInts(i32, ...) #0 !dbg !11 {
 ; CHECK:   %21 uile 40
 ; CHECK:   si8** %34 = ptrshift %18, 24 * 0, 1 * 16
 ; CHECK:   si8* %35 = load %34, align 16
-; CHECK:   si8* %36 = ptrshift %35, 1 * %21
-; CHECK:   si8* %37 = bitcast %36
-; CHECK:   ui32 %38 = %21 uadd 8
-; CHECK:   si32 %39 = bitcast %38
-; CHECK:   store %19, %39, align 16
-; CHECK:   si32* %40 = bitcast %37
+; CHECK:   si32 %36 = bitcast %21
+; CHECK:   si64 %37 = sext %36
+; CHECK:   si8* %38 = ptrshift %35, 1 * %37
+; CHECK:   si8* %39 = bitcast %38
+; CHECK:   ui32 %40 = %21 uadd 8
+; CHECK:   si32 %41 = bitcast %40
+; CHECK:   store %19, %41, align 16
+; CHECK:   si32* %42 = bitcast %39
 ; CHECK: }
 ; CHECK: #6 predecessors={#3} successors={#8} {
 ; CHECK:   %21 uigt 40
-; CHECK:   si8** %41 = ptrshift %18, 24 * 0, 1 * 8
-; CHECK:   si8* %42 = load %41, align 8
-; CHECK:   si8* %43 = bitcast %42
-; CHECK:   si8* %44 = ptrshift %42, 1 * 8
-; CHECK:   store %41, %44, align 8
-; CHECK:   si32* %40 = bitcast %43
+; CHECK:   si8** %43 = ptrshift %18, 24 * 0, 1 * 8
+; CHECK:   si8* %44 = load %43, align 8
+; CHECK:   si8* %45 = bitcast %44
+; CHECK:   si8* %46 = ptrshift %44, 1 * 8
+; CHECK:   store %43, %46, align 8
+; CHECK:   si32* %42 = bitcast %45
 ; CHECK: }
 ; CHECK: #7 predecessors={#4, #9} successors={#9, #10} {
-; CHECK:   si32 %45 = load $5, align 4
+; CHECK:   si32 %47 = load $5, align 4
 ; CHECK: }
 ; CHECK: #9 predecessors={#7} successors={#7} {
-; CHECK:   %45 sigt 0
-; CHECK:   si8* %49 = load $3, align 8
-; CHECK:   si8* %50 = load $4, align 8
-; CHECK:   si8* %51 = call @ar.libc.strcat(%49, %50)
-; CHECK:   si32 %52 = load $5, align 4
-; CHECK:   si32 %53 = %52 sadd.nw -1
-; CHECK:   store $5, %53, align 4
+; CHECK:   %47 sigt 0
+; CHECK:   si8* %51 = load $3, align 8
+; CHECK:   si8* %52 = load $4, align 8
+; CHECK:   si8* %53 = call @ar.libc.strcat(%51, %52)
+; CHECK:   si32 %54 = load $5, align 4
+; CHECK:   si32 %55 = %54 sadd.nw -1
+; CHECK:   store $5, %55, align 4
 ; CHECK: }
 ; CHECK: #10 !exit predecessors={#7} {
-; CHECK:   %45 sile 0
-; CHECK:   si8* %54 = load $4, align 8
-; CHECK:   si32 %55 = load $2, align 4
-; CHECK:   si32 %56 = call @ar.libc.printf(%54, %55)
-; CHECK:   opaque** %57 = bitcast $3
-; CHECK:   opaque* %58 = load %57, align 8
-; CHECK:   opaque* %59 = ptrshift $7, 24 * 0, 24 * 0
-; CHECK:   si32 %60 = call @vprintf(%58, %59)
-; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %61 = ptrshift $7, 24 * 0, 24 * 0
-; CHECK:   si8* %62 = bitcast %61
-; CHECK:   call @ar.va_end(%62)
+; CHECK:   %47 sile 0
+; CHECK:   si8* %56 = load $4, align 8
+; CHECK:   si32 %57 = load $2, align 4
+; CHECK:   si32 %58 = call @ar.libc.printf(%56, %57)
+; CHECK:   opaque** %59 = bitcast $3
+; CHECK:   opaque* %60 = load %59, align 8
+; CHECK:   opaque* %61 = ptrshift $7, 24 * 0, 24 * 0
+; CHECK:   si32 %62 = call @vprintf(%60, %61)
+; CHECK:   {0: ui32, 4: ui32, 8: si8*, 16: si8*}* %63 = ptrshift $7, 24 * 0, 24 * 0
+; CHECK:   si8* %64 = bitcast %63
+; CHECK:   call @ar.va_end(%64)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: #8 predecessors={#5, #6} successors={#2} {
-; CHECK:   si32 %46 = load %40, align 4
-; CHECK:   store $6, %46, align 4
-; CHECK:   si32 %47 = load $5, align 4
-; CHECK:   si32 %48 = %47 sadd.nw 1
-; CHECK:   store $5, %48, align 4
+; CHECK:   si32 %48 = load %42, align 4
+; CHECK:   store $6, %48, align 4
+; CHECK:   si32 %49 = load $5, align 4
+; CHECK:   si32 %50 = %49 sadd.nw 1
+; CHECK:   store $5, %50, align 4
 ; CHECK: }
 ; CHECK: }
 

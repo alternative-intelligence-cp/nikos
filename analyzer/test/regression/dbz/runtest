@@ -62,4 +62,27 @@ if __name__ == '__main__':
     t.add(Test('test-5-std-thread-functor.cpp', 'test-5-std-thread-functor.cpp',
                ['dbz', 'nullity'], 'error',
                line_checks=[(14, 'ok'), (15, 'error')]))
+    # Phi nodes reading each other are lowered as parallel copies
+    # (upstream IKOS #346): no division may be proven safe.
+    t.add(Test('test-6-phi-swap.c', 'test-6-phi-swap.c (upstream #346)',
+               'dbz', 'unsafe',
+               line_checks=[(13, 'warning'), (14, 'warning')]))
+    t.add(Test('test-7-phi-rotate.c', 'test-7-phi-rotate.c (upstream #346)',
+               'dbz', 'unsafe',
+               line_checks=[(14, 'warning'), (15, 'warning'),
+                            (16, 'warning')]))
+    # A partial write over a stored pointer changes where it points
+    # (upstream IKOS #345): no division may be proven safe.
+    t.add(Test('test-8-partial-byte-store.c',
+               'test-8-partial-byte-store.c (upstream #345)',
+               'dbz', 'unsafe', line_checks=[(13, 'warning')]))
+    t.add(Test('test-9-partial-memcpy.c',
+               'test-9-partial-memcpy.c (upstream #345)',
+               'dbz', 'unsafe', line_checks=[(17, 'warning')]))
+    t.add(Test('test-10-partial-memcpy-ptr.c',
+               'test-10-partial-memcpy-ptr.c (upstream #345)',
+               'dbz', 'unsafe', line_checks=[(20, 'warning')]))
+    t.add(Test('test-11-partial-memset-ptr.c',
+               'test-11-partial-memset-ptr.c (upstream #345)',
+               'dbz', 'unsafe', line_checks=[(22, 'warning')]))
     t.run()

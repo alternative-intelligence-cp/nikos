@@ -47,6 +47,7 @@
 
 #include <boost/container/flat_map.hpp>
 
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -325,6 +326,19 @@ private:
   void translate_getelementptr(BasicBlockTranslation* bb_translation,
                                llvm::GetElementPtrInst* gep);
 
+  /// \brief Translate a llvm::FreezeInst
+  void translate_freeze(BasicBlockTranslation* bb_translation,
+                        llvm::FreezeInst* freeze);
+
+  /// \brief Translate a vector element index into a byte offset
+  ///
+  /// The index may be a constant or any integer value; a multiplication
+  /// by the element size is emitted for the latter.
+  ar::Value* translate_element_offset(BasicBlockTranslation* bb_translation,
+                                      llvm::Value* index,
+                                      llvm::Type* element_type,
+                                      llvm::Value* frontend);
+
   /// \brief Translate a llvm::BinaryOperator
   void translate_binary_operator(BasicBlockTranslation* bb_translation,
                                  llvm::BinaryOperator* inst);
@@ -346,11 +360,20 @@ private:
   /// basic blocks are translated yet.
   void translate_phi(BasicBlockTranslation* bb_translation, llvm::PHINode* phi);
 
-  /// \brief Translate a llvm::PHINode
+  /// \brief Translate the copies of every llvm::PHINode of a basic block
+  /// for one predecessor, as a parallel copy
+  ///
+  /// LLVM evaluates the phi nodes of a block in parallel: every incoming
+  /// value is read before any phi variable is written. Lowering them as
+  /// sequential assignments in phi order is wrong when phis read each
+  /// other (a swap or rotation of loop-carried values), because a copy
+  /// then reads the value an earlier copy just wrote.
   ///
   /// This is called once every basic block has been translated.
-  void translate_phi_late(BasicBlockTranslation* bb_translation,
-                          llvm::PHINode* phi);
+  void translate_phi_copies(
+      BasicBlockTranslation* bb_translation,
+      llvm::BasicBlock* llvm_pred,
+      const llvm::SmallVectorImpl< llvm::PHINode* >& phis);
 
   /// \brief Translate a llvm::ExtractValueInst
   void translate_extractvalue(BasicBlockTranslation* bb_translation,
@@ -451,6 +474,16 @@ private:
   ar::InternalVariable* add_integer_casts(BasicBlockTranslation* bb_translation,
                                           ar::Variable* var,
                                           ar::IntegerType* type);
+
+  /// \brief Sign-extend (or truncate) a getelementptr sequential index to
+  /// the signed pointer-index type
+  ///
+  /// LLVM sign-extends every index narrower than the index width (and
+  /// truncates wider ones), whatever the sign of its type: an `i8` index
+  /// of 255 is -1, not 255. An index kept in an unsigned AR type would be
+  /// read as a positive offset by the analysis.
+  ar::Value* sign_extend_gep_index(BasicBlockTranslation* bb_translation,
+                                   ar::Value* value);
 
   /*
    * Implementation of a heuristic algorithm to infer the type (with sign

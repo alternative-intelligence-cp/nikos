@@ -295,21 +295,14 @@ DoubleFreeChecker::CheckResult DoubleFreeChecker::check_double_free(
   auto offset = inv.normal().pointer_offset_to_interval(ptr.var());
   MachineInt zero = MachineInt::zero(offset.bit_width(), offset.sign());
   if (any_dyn_alloc && !offset.contains(zero)) {
+    // Every execution is an invalid free: a non-null pointer is freed at
+    // an interior offset, and a null pointer shifted by a non-zero
+    // offset is the address `offset`, not a heap block either.
     info.put("non_zero_offset", true);
-    if (inv.normal().nullity_is_non_null(ptr.var())) {
-      if (auto msg = this->display_double_free_check(Result::Error, call)) {
-        *msg << ": non-zero offset in free()\n";
-      }
-      return {CheckKind::Free, Result::Error, {pointer}, info};
-    } else {
-      if (auto msg = this->display_double_free_check(Result::Warning, call)) {
-        *msg << ": possible non-zero offset in free()\n";
-      }
-      return {CheckKind::Free,
-              all_error ? Result::Error : Result::Warning,
-              {pointer},
-              info};
+    if (auto msg = this->display_double_free_check(Result::Error, call)) {
+      *msg << ": non-zero offset in free()\n";
     }
+    return {CheckKind::Free, Result::Error, {pointer}, info};
   } else if (any_dyn_alloc && !offset.is_zero()) {
     info.put("non_zero_offset", true);
     if (auto msg = this->display_double_free_check(Result::Warning, call)) {

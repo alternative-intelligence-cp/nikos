@@ -205,4 +205,8 @@ if __name__ == '__main__':
                'test-30-realloc-null.c (upstream #343)',
                'prover', 'error',
                line_checks=[(9, 'error')]))
+    t.add(Test('test-31-malloc-null.c',
+               'test-31-malloc-null.c (upstream #330)',
+               'prover', 'error',
+               line_checks=[(10, 'error')]))
     t.run()

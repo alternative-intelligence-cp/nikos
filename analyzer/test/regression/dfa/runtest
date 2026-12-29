@@ -69,4 +69,10 @@ if __name__ == '__main__':
     t.add(Test('test-8-realloc-null-free.c',
                'test-8-realloc-null-free.c (free(p) after failed realloc)',
                'dfa', 'unsafe', line_checks=[(10, 'warning'), (13, 'ok')]))
+    # test-9: as test-6 but without the null check: freeing at a provably
+    # non-zero offset is still a definite error
+    t.add(Test('test-9-offset-no-null-check.c',
+               'test-9-offset-no-null-check.c (upstream #344)',
+               'dfa', 'error', line_checks=[(8, 'error')],
+               info_checks=[(8, 'non_zero_offset', True)]))
     t.run()

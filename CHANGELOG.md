@@ -6,6 +6,92 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 NIKOS is a fork of [IKOS](https://github.com/NASA-SW-VnV/ikos), ported from
 LLVM 14 to LLVM 20 and extended with additional checkers.
 
+## [Unreleased]
+
+### Fixed
+
+- LLVM frontend: phi nodes that read each other (a swap or rotation of
+  loop-carried values, as produced by `ikos-pp -opt=basic`) were lowered as
+  sequential copies, so a copy read the value an earlier copy had just
+  written and the analysis used wrong values (upstream IKOS #346). The
+  copies of a block are now lowered as a parallel copy, through a temporary
+  for every incoming value that a copy of the same block overwrites. New
+  tests: `dbz/test-6-phi-swap.c`, `dbz/test-7-phi-rotate.c`.
+  What users see: divisions (and any other checks) after such a loop are no
+  longer proven safe from a wrong value; expect warnings where 2.5.x said
+  `ok`.
+- Memory value domain: a write that is not a whole-pointer store (a byte
+  store, a partial `memcpy`, a `memset`) over a stored pointer kept the
+  pointer offsets of the location, so a pointer read back was refined to
+  the previously stored pointer and a fault through the changed pointer
+  was proven safe (upstream IKOS #345). Such writes now forget the offsets
+  of the written locations' pointer sets, keeping the pointed-to
+  locations; a `memcpy` only keeps the offsets when it is verbatim for
+  whole pointers (known size, multiple of the pointer size, congruent
+  source/destination offsets). `mem_set` through an unknown pointer now
+  also forgets the pointer sets (`mem_forget_all`, as `mem_write` and
+  `mem_copy` already did). New tests: `dbz/test-8-partial-byte-store.c`,
+  `dbz/test-9-partial-memcpy.c`, `dbz/test-10-partial-memcpy-ptr.c`,
+  `dbz/test-11-partial-memset-ptr.c`, and unit tests in
+  `core/test/unit/domain/memory/value.cpp`.
+  What users see: faults through a pointer whose bytes were partially
+  overwritten are reported instead of proven safe.
+- Analysis engine: a `shufflevector` with a `poison` operand (the canonical
+  single-source shuffle) or an `insertelement` of a `poison` element ended
+  the path, so nothing after it was checked (upstream IKOS #347, #348).
+  The result lanes are now unknown and the analysis continues; an
+  undefined `insertelement` offset forgets the whole result. New tests:
+  `boa/test-91-shufflevector-poison.ll`,
+  `boa/test-92-insertelement-poison.ll`.
+- LLVM frontend: a `getelementptr` sequential index narrower than the
+  pointer index width was read with the signedness of its AR type, so an
+  `ui8` index of 255 was taken as +255 instead of the -1 LLVM defines,
+  and an out-of-bounds access was reported safe (upstream IKOS #349).
+  Indices are now sign-extended (or truncated) to the signed index type.
+  New test: `boa/test-93-gep-narrow-index.ll`; `ikos-import` expectations
+  updated for the inserted casts (`var-args.ll`, `local-array-1.ll`,
+  `local-array-2.ll`, `phi-2.ll`).
+- Double free checker: `free(p + 1)` without a preceding null check was a
+  warning ("possible non-zero offset") when `malloc` may have returned
+  null. Freeing at a provably non-zero offset is invalid in every case
+  (a null pointer shifted by the offset is that address, not a heap
+  block), so it is now an error (upstream IKOS #344). New test:
+  `dfa/test-9-offset-no-null-check.c`.
+- Use-after-move checker: with libstdc++ assertions (the default in
+  unoptimized builds), `std::unique_ptr::operator*` aborts on the null
+  moved-from pointer before the dereference, which was therefore never
+  reported; the suite's write-after-move test failed for the same reason.
+  Dereferences of a pointer loaded from a moved-from object are now also
+  resolved by walking definitions (assignments, casts, shifts and call
+  returns) back to the recorded load, and are reported as a warning on
+  such an unreachable path. New tests: `uam/test-5-uam-write-assert.cpp`;
+  `uam/test-4-uam-write.cpp` now disables the library assertions to keep
+  testing the definite-error case.
+- Results database: writing a check whose operand came from an
+  `extractelement`, `insertelement` or `shufflevector` aborted the
+  analysis (`unsupported llvm instruction`) because the operand renderer
+  did not know those instructions. They are rendered now, and an unknown
+  instruction degrades to a placeholder instead of aborting.
+- Tests: the orphaned `fneg` import tests (no runner) are now
+  `import/no_optimization/fneg-{float,double}.ll`, and `/*.ll` in
+  `.gitignore` no longer hides new `.ll` test files at any depth.
+- Documentation: README version badge caught up with 2.5.2.
+
+### Added
+
+- LLVM frontend: `freeze` is translated — an assignment for a defined
+  operand, a call to `ikos.nondet.*` for `poison`/`undef` (an arbitrary
+  but fixed value). It previously aborted the import. New tests:
+  `boa/test-95-freeze-poison.ll`, `boa/test-96-freeze-defined.ll`.
+- LLVM frontend: `extractelement` and `insertelement` with a non-constant
+  index are translated (the index is scaled to a byte offset); they
+  previously aborted the import. New tests:
+  `boa/test-97-dynamic-vector-index.ll`,
+  `import/no_optimization/dynamic-vector-index.ll`.
+- Regression tests locking in earlier fixes that had unit coverage only or
+  were reported upstream after the fix: `boa/test-94-memset-var-value.c`
+  (upstream #340) and `prover/test-31-malloc-null.c` (upstream #330).
+
 ## [2.5.2] — 2026-12-14
 
 ### Fixed
