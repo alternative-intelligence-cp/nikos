@@ -65,7 +65,16 @@ if __name__ == '__main__':
     t.add(Test('test-3-uam-reassign.cpp', 'test-3-uam-reassign.cpp', 'uam', 'safe'))
 
     # test-4: write-after-move through moved-from pointer — definite error
+    # (standard library assertions disabled in the test, so the write is
+    # reachable)
     t.add(Test('test-4-uam-write.cpp', 'test-4-uam-write.cpp', 'uam', 'error',
-               expected='error'))
+               expected='error', line_checks=[(18, 'error')]))
+
+    # test-5: same program with library assertions enabled: operator*
+    # aborts on the null pointer, the write is unreachable, and the
+    # checker can only warn. Without such assertions it is an error.
+    t.add(Test('test-5-uam-write-assert.cpp', 'test-5-uam-write-assert.cpp',
+               'uam', 'error', expected='unsafe',
+               line_checks=[(17, 'error', 'warning')]))
 
     t.run()

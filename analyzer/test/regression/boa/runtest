@@ -389,4 +389,40 @@ if __name__ == '__main__':
                'test-90-memset-not-empty.c (memset to zero, length 8 or 16)',
                'boa', 'unsafe',
                line_checks=[(19, 'ok'), (20, 'warning')]))
+    # A poison operand of shufflevector/insertelement must not make the
+    # rest of the function unreachable (upstream IKOS #347, #348).
+    t.add(Test('test-91-shufflevector-poison.ll',
+               'test-91-shufflevector-poison.ll (upstream #347)',
+               'boa', 'unsafe',
+               function_checks=[('main', 'warning')]))
+    t.add(Test('test-92-insertelement-poison.ll',
+               'test-92-insertelement-poison.ll (upstream #348)',
+               'boa', 'unsafe',
+               function_checks=[('main', 'warning')]))
+    # A getelementptr index narrower than 64 bits is sign-extended
+    # (upstream IKOS #349): lbuf[255] through an i8 index is lbuf[-1].
+    t.add(Test('test-93-gep-narrow-index.ll',
+               'test-93-gep-narrow-index.ll (upstream #349)',
+               'boa', 'error',
+               line_checks=[(4, 'error')]))
+    # memset with a variable value and a constant size must not abort
+    # the analysis (upstream IKOS #340).
+    t.add(Test('test-94-memset-var-value.c',
+               'test-94-memset-var-value.c (upstream #340)',
+               'boa', 'safe'))
+    # freeze of poison is an arbitrary value; freeze of a defined value
+    # is the value itself.
+    t.add(Test('test-95-freeze-poison.ll',
+               'test-95-freeze-poison.ll',
+               'boa', 'unsafe',
+               function_checks=[('main', 'warning')]))
+    t.add(Test('test-96-freeze-defined.ll',
+               'test-96-freeze-defined.ll',
+               'boa', 'safe',
+               function_checks=[('main', 'ok')]))
+    # Vector element access with a non-constant index
+    t.add(Test('test-97-dynamic-vector-index.ll',
+               'test-97-dynamic-vector-index.ll',
+               'boa', 'unsafe',
+               function_checks=[('main', 'warning')]))
     t.run()

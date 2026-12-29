@@ -57,10 +57,11 @@ define internal fastcc i8* @foo(i8*, i32) unnamed_addr #0 !dbg !8 {
 ; CHECK:   %.0 silt %2
 ; CHECK:   ui32 %3 = bitcast %.0
 ; CHECK:   ui64 %4 = zext %3
-; CHECK:   si8* %5 = ptrshift %1, 1 * %4
-; CHECK:   store %5, 65, align 1
-; CHECK:   si32 %6 = %.0 sadd.nw 1
-; CHECK:   si32 %.0 = %6
+; CHECK:   si64 %5 = bitcast %4
+; CHECK:   si8* %6 = ptrshift %1, 1 * %5
+; CHECK:   store %6, 65, align 1
+; CHECK:   si32 %7 = %.0 sadd.nw 1
+; CHECK:   si32 %.0 = %7
 ; CHECK: }
 ; CHECK: #4 !exit predecessors={#2} {
 ; CHECK:   %.0 sige %2

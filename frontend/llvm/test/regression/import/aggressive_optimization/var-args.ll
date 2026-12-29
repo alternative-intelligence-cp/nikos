@@ -164,25 +164,26 @@ define internal void @PrintInts(i32, ...) unnamed_addr #0 !dbg !11 {
 ; CHECK: #8 predecessors={#5} successors={#5} {
 ; CHECK:   %.1 sigt 0
 ; CHECK:   ui64 %strlen = call @ar.libc.strlen(%16)
-; CHECK:   si8* %endptr = ptrshift %16, 1 * %strlen
-; CHECK:   si8* %27 = ptrshift @.str, 6 * 0, 1 * 0
-; CHECK:   call @ar.memcpy(%endptr, %27, 6, 1, 1, 0)
-; CHECK:   si32 %28 = %.1 sadd.nw -1
-; CHECK:   si32 %.1 = %28
+; CHECK:   si64 %27 = bitcast %strlen
+; CHECK:   si8* %endptr = ptrshift %16, 1 * %27
+; CHECK:   si8* %28 = ptrshift @.str, 6 * 0, 1 * 0
+; CHECK:   call @ar.memcpy(%endptr, %28, 6, 1, 1, 0)
+; CHECK:   si32 %29 = %.1 sadd.nw -1
+; CHECK:   si32 %.1 = %29
 ; CHECK: }
 ; CHECK: #9 !exit predecessors={#5} {
 ; CHECK:   %.1 sile 0
-; CHECK:   opaque* %29 = bitcast %16
-; CHECK:   si32 %30 = call @vprintf(%29, %4)
+; CHECK:   opaque* %30 = bitcast %16
+; CHECK:   si32 %31 = call @vprintf(%30, %4)
 ; CHECK:   call @ar.va_end(%5)
 ; CHECK:   return
 ; CHECK: }
 ; CHECK: #10 predecessors={#6, #7} successors={#2} {
-; CHECK:   si32* %31 = bitcast %.in
-; CHECK:   si32 %32 = load %31, align 4
-; CHECK:   si32 %33 = %.01 sadd.nw 1
-; CHECK:   si32 %.01 = %33
-; CHECK:   si32 %.0 = %32
+; CHECK:   si32* %32 = bitcast %.in
+; CHECK:   si32 %33 = load %32, align 4
+; CHECK:   si32 %34 = %.01 sadd.nw 1
+; CHECK:   si32 %.01 = %34
+; CHECK:   si32 %.0 = %33
 ; CHECK: }
 ; CHECK: }
 
